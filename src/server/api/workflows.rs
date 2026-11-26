@@ -2102,6 +2102,24 @@ where
                 .execute(&mut *conn)
                 .await
                 .map_err(|e| database_error_with_msg(e, "Failed to delete result"))?;
+            // Action gate rows go before workflow_action and job: with FK checks off they would
+            // not cascade, and leftover rows make job_delete_updates_action_gates fire per job.
+            sqlx::query(
+                "DELETE FROM workflow_action_job WHERE action_id IN \
+                 (SELECT id FROM workflow_action WHERE workflow_id = ?)",
+            )
+            .bind(id)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| database_error_with_msg(e, "Failed to delete workflow_action_job"))?;
+            sqlx::query(
+                "DELETE FROM workflow_action_gate WHERE action_id IN \
+                 (SELECT id FROM workflow_action WHERE workflow_id = ?)",
+            )
+            .bind(id)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| database_error_with_msg(e, "Failed to delete workflow_action_gate"))?;
             sqlx::query!("DELETE FROM workflow_action WHERE workflow_id = $1", id)
                 .execute(&mut *conn)
                 .await

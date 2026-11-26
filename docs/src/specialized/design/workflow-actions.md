@@ -312,11 +312,10 @@ Refer to this
    and polls only compare the numbers. A claim does not re-check the condition, so older clients can
    still suppress an action by claiming it before it fires. For a job-based action, `trigger_count`
    in the API is `required_triggers` minus the number of unsatisfied gate jobs (one more when none
-   is unsatisfied but the action still cannot fire, so it never looks triggered): a count of
-   satisfied gates when `required_triggers` equals the number of gate jobs (actions created through
-   the API), but only 0 or 1 for actions created from a spec, which have `required_triggers: 1`.
-   Event triggers (`on_workflow_start`, `on_workflow_complete`, `on_worker_*`) are armed once when
-   the event happens.
+   is unsatisfied but the action still cannot fire, so it never looks triggered): the count of
+   satisfied gates, since the server sets `required_triggers` to the number of gate jobs. Event
+   triggers (`on_workflow_start`, `on_workflow_complete`, `on_worker_*`) are armed once when the
+   event happens.
 5. **Immediate Availability**: Worker lifecycle actions are immediately available after workflow
    initialization
 

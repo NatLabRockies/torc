@@ -88,9 +88,8 @@ macro_rules! action_triggered {
 
 /// Columns for `action_from_row`. A job-gated action has no stored count: its `trigger_count` is
 /// `required_triggers - gate_shortfall`, floored at 0. That is the number of satisfied gates only
-/// when `required_triggers` equals the gate count (actions created through the API); actions
-/// created from a spec have `required_triggers = 1`, so it reads 0 or 1. It reaches
-/// `required_triggers` exactly when `action_triggered!` holds, so clients comparing
+/// when `required_triggers` equals the gate count, which `create_workflow_action` ensures. It
+/// reaches `required_triggers` exactly when `action_triggered!` holds, so clients comparing
 /// `trigger_count >= required_triggers` agree with the server.
 macro_rules! action_columns {
     () => {
@@ -406,6 +405,47 @@ where
                     message_error_response(format!("Invalid action_config: {}", validation_error)),
                 ),
             );
+        }
+
+        // A job-gated action's gates must be existing jobs in this workflow. An empty or foreign
+        // gate list would leave the action unable to fire, so reject it here.
+        if (body.trigger_type == "on_jobs_ready" || body.trigger_type == "on_jobs_complete")
+            && let Some(ref ids) = body.job_ids
+        {
+            let mut unique = ids.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            let msg = if unique.is_empty() {
+                Some("job_ids must not be empty for a job-based trigger".to_string())
+            } else {
+                let found: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM job WHERE workflow_id = ? \
+                     AND id IN (SELECT value FROM json_each(?))",
+                )
+                .bind(workflow_id)
+                .bind(serde_json::to_string(&unique).expect("serialize job_ids"))
+                .fetch_one(self.context.pool.as_ref())
+                .await
+                .map_err(|e| database_error_with_msg(e, "Failed to validate job_ids"))?;
+                (found != unique.len() as i64).then(|| {
+                    format!(
+                        "job_ids contains {} id(s) that are not jobs in workflow {}",
+                        unique.len() as i64 - found,
+                        workflow_id
+                    )
+                })
+            };
+            if let Some(msg) = msg {
+                error!(
+                    "Invalid workflow action for workflow_id={}: {}",
+                    workflow_id, msg
+                );
+                return Ok(
+                    CreateWorkflowActionResponse::UnprocessableContentErrorResponse(
+                        message_error_response(msg),
+                    ),
+                );
+            }
         }
 
         // Convert action_config to JSON string for storage

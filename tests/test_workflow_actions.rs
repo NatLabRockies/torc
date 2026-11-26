@@ -5157,27 +5157,109 @@ fn test_on_jobs_complete_does_not_fire_when_all_gates_deleted(start_server: &Ser
     assert!(!action_looks_triggered(config, workflow_id, action_id));
 }
 
-/// A gate id from another workflow is not linked, so that workflow's jobs cannot fire the action.
 #[rstest]
-fn test_gate_from_other_workflow_is_ignored(start_server: &ServerProcess) {
+fn test_create_job_gated_action_rejects_empty_job_ids(start_server: &ServerProcess) {
     let config = &start_server.config;
-    let other = create_test_workflow(config, "other_workflow_gate_owner");
-    let other_id = other.id.unwrap();
-    let foreign_job = create_test_job(config, other_id, "foreign")
+    let workflow = create_test_workflow(config, "test_empty_gate_ids");
+    let workflow_id = workflow.id.unwrap();
+    let action = workflow_action(
+        workflow_id,
+        "on_jobs_complete",
+        "run_commands",
+        json!({"commands": ["echo done"]}),
+        Some(vec![]),
+    );
+    let result = apis::workflow_actions_api::create_workflow_action(config, workflow_id, action);
+    assert!(result.is_err(), "empty job_ids should be rejected");
+}
+
+#[rstest]
+fn test_create_job_gated_action_rejects_foreign_job_ids(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let workflow = create_test_workflow(config, "test_foreign_gate_ids");
+    let workflow_id = workflow.id.unwrap();
+    let other = create_test_workflow(config, "test_foreign_gate_ids_other");
+    let own_job = create_test_job(config, workflow_id, "own")
         .unwrap()
         .id
         .unwrap();
-    WorkflowManager::new(
-        config.clone(),
-        TorcConfig::load().unwrap_or_default(),
-        other,
+    let foreign_job = create_test_job(config, other.id.unwrap(), "foreign")
+        .unwrap()
+        .id
+        .unwrap();
+    let action = |ids| {
+        workflow_action(
+            workflow_id,
+            "on_jobs_ready",
+            "run_commands",
+            json!({"commands": ["echo ready"]}),
+            Some(ids),
+        )
+    };
+    let result = apis::workflow_actions_api::create_workflow_action(
+        config,
+        workflow_id,
+        action(vec![own_job, foreign_job]),
+    );
+    assert!(
+        result.is_err(),
+        "job ids from another workflow should be rejected"
+    );
+    // Duplicates of a valid id are fine.
+    apis::workflow_actions_api::create_workflow_action(
+        config,
+        workflow_id,
+        action(vec![own_job, own_job]),
     )
-    .initialize(true)
-    .expect("initialize other");
-    wait_for_job_status(config, foreign_job, JobStatus::Ready);
+    .expect("own job ids should be accepted");
+}
 
-    let workflow = create_test_workflow(config, "cross_workflow_gate");
+#[cfg(feature = "server-bin")]
+#[rstest]
+fn test_delete_workflow_removes_action_gate_rows(start_server: &ServerProcess) {
+    use sqlx::{Connection, SqliteConnection};
+
+    let config = &start_server.config;
+    let workflow = create_test_workflow(config, "test_delete_gate_rows");
     let workflow_id = workflow.id.unwrap();
-    let (action_id, _, _) = on_jobs_ready_action(config, workflow, vec![foreign_job]);
-    assert!(!action_is_pending(config, workflow_id, action_id));
+    let job_ids: Vec<i64> = (0..3)
+        .map(|i| {
+            create_test_job(config, workflow_id, &format!("job{i}"))
+                .unwrap()
+                .id
+                .unwrap()
+        })
+        .collect();
+    apis::workflow_actions_api::create_workflow_action(
+        config,
+        workflow_id,
+        workflow_action(
+            workflow_id,
+            "on_jobs_complete",
+            "run_commands",
+            json!({"commands": ["echo done"]}),
+            Some(job_ids),
+        ),
+    )
+    .unwrap();
+    apis::workflows_api::delete_workflow(config, workflow_id).unwrap();
+
+    let url = format!("sqlite://{}", start_server.db_file.path().display());
+    let (links, gates): (i64, i64) = tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let mut conn = SqliteConnection::connect(&url).await.unwrap();
+        let links = sqlx::query_scalar("SELECT COUNT(*) FROM workflow_action_job")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        let gates = sqlx::query_scalar("SELECT COUNT(*) FROM workflow_action_gate")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        (links, gates)
+    });
+    assert_eq!(
+        (links, gates),
+        (0, 0),
+        "action gate rows must not outlive the workflow"
+    );
 }
