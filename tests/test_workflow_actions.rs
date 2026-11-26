@@ -5085,3 +5085,99 @@ fn test_deleted_unsatisfied_gate_does_not_wedge_action(start_server: &ServerProc
     apis::jobs_api::delete_job(config, blocked_gate).expect("delete gate job");
     assert!(action_is_pending(config, workflow_id, action_id));
 }
+
+/// Whether clients see the action as triggered (`trigger_count >= required_triggers`). It must
+/// agree with the server's pending list, or a job runner waits on an action that never fires.
+fn action_looks_triggered(
+    config: &torc::client::Configuration,
+    workflow_id: i64,
+    action_id: i64,
+) -> bool {
+    let action = apis::workflow_actions_api::get_workflow_actions(config, workflow_id)
+        .expect("get actions")
+        .into_iter()
+        .find(|a| a.id == Some(action_id))
+        .expect("action exists");
+    action.trigger_count >= action.required_triggers
+}
+
+/// An on_jobs_ready action whose gates were all canceled must not look triggered to clients.
+#[rstest]
+fn test_all_canceled_gates_do_not_look_triggered(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let workflow = create_test_workflow(config, "all_canceled_trigger_count");
+    let workflow_id = workflow.id.unwrap();
+    let upstream = create_test_job(config, workflow_id, "upstream")
+        .unwrap()
+        .id
+        .unwrap();
+    let gate = create_dependent_job(config, workflow_id, "gate", upstream);
+    let (action_id, run_id, compute_node_id) = on_jobs_ready_action(config, workflow, vec![gate]);
+
+    run_job_to_status(
+        config,
+        workflow_id,
+        upstream,
+        run_id,
+        compute_node_id,
+        1,
+        JobStatus::Failed,
+    );
+    wait_for_job_status(config, gate, JobStatus::Canceled);
+    assert!(!action_is_pending(config, workflow_id, action_id));
+    assert!(!action_looks_triggered(config, workflow_id, action_id));
+}
+
+/// Disabled gates have nothing to run: an on_jobs_ready action gated only on them never fires.
+#[rstest]
+fn test_on_jobs_ready_does_not_fire_when_all_gates_disabled(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let (_m, workflow_id, jobs, action_id, run_id, _cn) =
+        gated_workflow(config, "all_disabled_gates", "on_jobs_ready", &["a", "b"]);
+    assert!(action_is_pending(config, workflow_id, action_id));
+
+    for job_id in &jobs {
+        apis::jobs_api::manage_status_change(config, *job_id, JobStatus::Disabled, run_id)
+            .expect("disable gate");
+    }
+    assert!(!action_is_pending(config, workflow_id, action_id));
+    assert!(!action_looks_triggered(config, workflow_id, action_id));
+}
+
+/// Deleting every gate of an on_jobs_complete action leaves nothing to wait on: it never fires.
+#[rstest]
+fn test_on_jobs_complete_does_not_fire_when_all_gates_deleted(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let (_m, workflow_id, jobs, action_id, _run_id, _cn) =
+        gated_workflow(config, "all_deleted_gates", "on_jobs_complete", &["a", "b"]);
+    for job_id in &jobs {
+        apis::jobs_api::delete_job(config, *job_id).expect("delete gate job");
+    }
+    assert!(!action_is_pending(config, workflow_id, action_id));
+    assert!(!action_looks_triggered(config, workflow_id, action_id));
+}
+
+/// A gate id from another workflow is not linked, so that workflow's jobs cannot fire the action.
+#[rstest]
+fn test_gate_from_other_workflow_is_ignored(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let other = create_test_workflow(config, "other_workflow_gate_owner");
+    let other_id = other.id.unwrap();
+    let foreign_job = create_test_job(config, other_id, "foreign")
+        .unwrap()
+        .id
+        .unwrap();
+    WorkflowManager::new(
+        config.clone(),
+        TorcConfig::load().unwrap_or_default(),
+        other,
+    )
+    .initialize(true)
+    .expect("initialize other");
+    wait_for_job_status(config, foreign_job, JobStatus::Ready);
+
+    let workflow = create_test_workflow(config, "cross_workflow_gate");
+    let workflow_id = workflow.id.unwrap();
+    let (action_id, _, _) = on_jobs_ready_action(config, workflow, vec![foreign_job]);
+    assert!(!action_is_pending(config, workflow_id, action_id));
+}

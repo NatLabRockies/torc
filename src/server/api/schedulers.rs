@@ -1672,8 +1672,9 @@ where
         }
 
         // Recovery actions. link_action_gates records their gates and counts the unsatisfied ones;
-        // `pending` in the response reports the trigger as of this transaction. Every gate job of a kept action is pending
-        // (checked above), and of the pending statuses only ready satisfies on_jobs_ready.
+        // `pending` in the response reports the trigger as of this transaction. Every gate job of a
+        // kept action is pending (checked above), and of the pending statuses only ready satisfies
+        // on_jobs_ready.
         let ready = models::JobStatus::Ready.to_int() as i64;
         for (action, keep) in body.recovery_actions.iter().zip(keep_action) {
             if !keep {

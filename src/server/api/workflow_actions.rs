@@ -22,19 +22,21 @@ use super::{
 // Trigger conditions for job-gated actions. Each action's gate jobs are rows in
 // workflow_action_job, and workflow_action_gate.unsatisfied_count is the number of gates that do
 // not satisfy the trigger. For on_jobs_ready, runnable_count is the number of gates past blocked
-// that were not canceled. SQL triggers (migration 20261126000000_add_workflow_action_job) keep both
-// current on every job status change and job delete, in the same transaction, so a poll only
-// compares counts.
+// that were not canceled or disabled. SQL triggers (migration
+// 20261126000000_add_workflow_action_job) keep both current on every job status change and job
+// delete, in the same transaction, so a poll only compares counts.
 //
 // Status ints are pinned by `test_status_ints_match_sql`: 0 uninitialized, 1 blocked,
 // 5 completed, 6 failed, 7 canceled, 8 terminated, 9 disabled.
 //
 // - on_jobs_ready: every gate is past uninitialized/blocked (ready, pending, running,
-//   pending_failed, terminal, disabled) and at least one was not canceled. A gate canceled because
-//   a blocking job failed (cancel_on_blocking_job_failure) does not hold the action back, but an
-//   action whose gates were all canceled has nothing to run and never fires. With
-//   cancel_on_blocking_job_failure = false such a gate becomes ready and counts as runnable.
-// - on_jobs_complete: the gate is terminal or disabled. pending_failed is not complete: the action
+//   pending_failed, terminal, disabled) and at least one was neither canceled nor disabled. A gate
+//   canceled because a blocking job failed (cancel_on_blocking_job_failure) or disabled does not
+//   hold the action back, but an action whose gates were all canceled or disabled has nothing to
+//   run and never fires. With cancel_on_blocking_job_failure = false such a gate becomes ready and
+//   counts as runnable.
+// - on_jobs_complete: the gate is terminal or disabled, and at least one gate job still exists
+//   (deleting every gate does not fire the action). pending_failed is not complete: the action
 //   waits for AI classification to settle the job.
 //
 // Event triggers (on_workflow_start, on_workflow_complete, on_worker_*) have no job state; for them
@@ -46,10 +48,10 @@ macro_rules! gate_satisfied {
     };
 }
 
-/// on_jobs_ready gates counted in `runnable_count`: past blocked and not canceled.
+/// on_jobs_ready gates counted in `runnable_count`: past blocked, not canceled, not disabled.
 macro_rules! gate_runnable {
     () => {
-        "a.trigger_type = 'on_jobs_ready' AND j.status NOT IN (0, 1, 7)"
+        "a.trigger_type = 'on_jobs_ready' AND j.status NOT IN (0, 1, 7, 9)"
     };
 }
 
@@ -59,34 +61,46 @@ macro_rules! is_job_gated {
     };
 }
 
+/// How far a job-gated action is from triggering, from its `workflow_action_gate` row `ag`: the
+/// unsatisfied gates, plus 1 when none is unsatisfied but nothing is left to fire it (on_jobs_ready
+/// with no runnable gate, on_jobs_complete with every gate job deleted). 0 means triggered.
+macro_rules! gate_shortfall {
+    () => {
+        "ag.unsatisfied_count + (ag.unsatisfied_count = 0 AND NOT CASE ag.trigger_type \
+         WHEN 'on_jobs_ready' THEN ag.runnable_count > 0 \
+         ELSE EXISTS (SELECT 1 FROM workflow_action_job l WHERE l.action_id = ag.action_id) END)"
+    };
+}
+
 /// True when the action's trigger condition holds now.
 macro_rules! action_triggered {
     () => {
         concat!(
             "(CASE WHEN ",
             is_job_gated!(),
-            " THEN (SELECT ag.unsatisfied_count = 0 \
-                    AND (ag.trigger_type != 'on_jobs_ready' OR ag.runnable_count > 0) \
-                    FROM workflow_action_gate ag WHERE ag.action_id = a.id) \
+            " THEN (SELECT ",
+            gate_shortfall!(),
+            " = 0 FROM workflow_action_gate ag WHERE ag.action_id = a.id) \
              ELSE a.trigger_count >= a.required_triggers END)"
         )
     };
 }
 
 /// Columns for `action_from_row`. A job-gated action has no stored count: its `trigger_count` is
-/// `required_triggers - unsatisfied_count`, floored at 0. That is the number of satisfied gates
-/// only when `required_triggers` equals the gate count (actions created through the API); actions
+/// `required_triggers - gate_shortfall`, floored at 0. That is the number of satisfied gates only
+/// when `required_triggers` equals the gate count (actions created through the API); actions
 /// created from a spec have `required_triggers = 1`, so it reads 0 or 1. It reaches
-/// `required_triggers` exactly when no gate is unsatisfied, which matches the trigger condition
-/// except for an on_jobs_ready action whose gates were all canceled (never triggered).
+/// `required_triggers` exactly when `action_triggered!` holds, so clients comparing
+/// `trigger_count >= required_triggers` agree with the server.
 macro_rules! action_columns {
     () => {
         concat!(
             "a.id, a.workflow_id, a.trigger_type, a.action_type, a.action_config, a.job_ids, \
              CASE WHEN ",
             is_job_gated!(),
-            " THEN MAX(a.required_triggers - COALESCE((SELECT ag.unsatisfied_count \
-             FROM workflow_action_gate ag WHERE ag.action_id = a.id), a.required_triggers), 0) \
+            " THEN MAX(a.required_triggers - COALESCE((SELECT ",
+            gate_shortfall!(),
+            " FROM workflow_action_gate ag WHERE ag.action_id = a.id), a.required_triggers), 0) \
              ELSE a.trigger_count END AS trigger_count, \
              a.required_triggers, a.executed, a.executed_at, a.executed_by, a.persistent, \
              a.is_recovery, a.state, a.error"
@@ -106,7 +120,7 @@ pub async fn link_action_gates(
         "INSERT OR IGNORE INTO workflow_action_job (action_id, job_id) \
          SELECT a.id, j.id FROM workflow_action a \
          JOIN json_each(a.job_ids) g \
-         JOIN job j ON j.id = g.value \
+         JOIN job j ON j.id = g.value AND j.workflow_id = a.workflow_id \
          WHERE a.id = ? AND ",
         is_job_gated!()
     ))
@@ -1110,9 +1124,9 @@ impl WorkflowActionsApiImpl {
     ///
     /// First deletes any recovery actions (created by `torc slurm regenerate`), then, for each
     /// remaining action, clears the event-trigger armed flag (`trigger_count = 0`; initialize arms
-    /// `on_workflow_start` / `on_worker_*` again) and decides whether to **re-arm** it (clear `executed`/`state` so it can fire again in the new run) or **keep** its
-    /// `executed`/`state` (including `suppressed`). A never-fired action keeps `executed = 0` either
-    /// way.
+    /// `on_workflow_start` / `on_worker_*` again) and decides whether to **re-arm** it (clear
+    /// `executed`/`state` so it can fire again in the new run) or **keep** its `executed`/`state`
+    /// (including `suppressed`). A never-fired action keeps `executed = 0` either way.
     ///
     /// Per trigger:
     ///
@@ -1209,7 +1223,8 @@ impl WorkflowActionsApiImpl {
                     )
                 })?;
             debug!(
-                "Reinit workflow_id={} action_id={} (trigger_type={}, action_type={}): kept_executed={}",
+                "Reinit workflow_id={} action_id={} (trigger_type={}, action_type={}): \
+                 kept_executed={}",
                 workflow_id, action_id, trigger_type, action_type, keep_executed
             );
         }
@@ -1289,8 +1304,8 @@ mod tests {
         );
         assert!(migration.contains("NEW.status IN (0, 1)"));
         assert!(migration.contains("NEW.status NOT IN (5, 6, 7, 8, 9)"));
-        assert!(gate_runnable!().contains("NOT IN (0, 1, 7)"));
-        assert!(migration.contains("NEW.status NOT IN (0, 1, 7)"));
-        assert!(migration.contains("OLD.status NOT IN (0, 1, 7)"));
+        assert!(gate_runnable!().contains("NOT IN (0, 1, 7, 9)"));
+        assert!(migration.contains("NEW.status NOT IN (0, 1, 7, 9)"));
+        assert!(migration.contains("OLD.status NOT IN (0, 1, 7, 9)"));
     }
 }
