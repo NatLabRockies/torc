@@ -21,15 +21,19 @@ use super::{
 
 // Trigger conditions for job-gated actions. Each action's gate jobs are rows in
 // workflow_action_job, and workflow_action_gate.unsatisfied_count is the number of gates that do
-// not satisfy the trigger. The `job_status_updates_action_gates` SQL trigger (migration
-// 20261126000000_add_workflow_action_job) keeps it current on every job status change, in the
-// same transaction, so a poll only compares it with 0.
+// not satisfy the trigger. For on_jobs_ready, runnable_count is the number of gates past blocked
+// that were not canceled. SQL triggers (migration 20261126000000_add_workflow_action_job) keep both
+// current on every job status change and job delete, in the same transaction, so a poll only
+// compares counts.
 //
 // Status ints are pinned by `test_status_ints_match_sql`: 0 uninitialized, 1 blocked,
 // 5 completed, 6 failed, 7 canceled, 8 terminated, 9 disabled.
 //
-// - on_jobs_ready: the gate has reached ready in this run, i.e. anything but uninitialized or
-//   blocked (ready, pending, running, pending_failed, terminal, disabled).
+// - on_jobs_ready: every gate is past uninitialized/blocked (ready, pending, running,
+//   pending_failed, terminal, disabled) and at least one was not canceled. A gate canceled because
+//   a blocking job failed (cancel_on_blocking_job_failure) does not hold the action back, but an
+//   action whose gates were all canceled has nothing to run and never fires. With
+//   cancel_on_blocking_job_failure = false such a gate becomes ready and counts as runnable.
 // - on_jobs_complete: the gate is terminal or disabled. pending_failed is not complete: the action
 //   waits for AI classification to settle the job.
 //
@@ -39,6 +43,13 @@ macro_rules! gate_satisfied {
     () => {
         "CASE a.trigger_type WHEN 'on_jobs_ready' THEN j.status NOT IN (0, 1) \
          ELSE j.status IN (5, 6, 7, 8, 9) END"
+    };
+}
+
+/// on_jobs_ready gates counted in `runnable_count`: past blocked and not canceled.
+macro_rules! gate_runnable {
+    () => {
+        "a.trigger_type = 'on_jobs_ready' AND j.status NOT IN (0, 1, 7)"
     };
 }
 
@@ -54,15 +65,20 @@ macro_rules! action_triggered {
         concat!(
             "(CASE WHEN ",
             is_job_gated!(),
-            " THEN (SELECT ag.unsatisfied_count FROM workflow_action_gate ag WHERE ag.action_id = a.id) = 0 \
+            " THEN (SELECT ag.unsatisfied_count = 0 \
+                    AND (ag.trigger_type != 'on_jobs_ready' OR ag.runnable_count > 0) \
+                    FROM workflow_action_gate ag WHERE ag.action_id = a.id) \
              ELSE a.trigger_count >= a.required_triggers END)"
         )
     };
 }
 
-/// Columns for `action_from_row`. For job-gated actions `trigger_count` is the number of gate
-/// jobs satisfying the trigger now, so clients comparing it with `required_triggers` see the
-/// same condition the server uses.
+/// Columns for `action_from_row`. A job-gated action has no stored count: its `trigger_count` is
+/// `required_triggers - unsatisfied_count`, floored at 0. That is the number of satisfied gates
+/// only when `required_triggers` equals the gate count (actions created through the API); actions
+/// created from a spec have `required_triggers = 1`, so it reads 0 or 1. It reaches
+/// `required_triggers` exactly when no gate is unsatisfied, which matches the trigger condition
+/// except for an on_jobs_ready action whose gates were all canceled (never triggered).
 macro_rules! action_columns {
     () => {
         concat!(
@@ -78,8 +94,8 @@ macro_rules! action_columns {
     };
 }
 
-/// Record a job-gated action's gate jobs in `workflow_action_job` and its
-/// `workflow_action_gate.unsatisfied_count` from their current statuses. Gate ids that do not exist count as
+/// Record a job-gated action's gate jobs in `workflow_action_job` and its `workflow_action_gate`
+/// counts from their current statuses. Gate ids that do not exist count as
 /// unsatisfied, and an action with no gates gets 1, so neither triggers. Call it in the
 /// transaction that inserts the action: later status changes are applied by the SQL trigger.
 pub async fn link_action_gates(
@@ -99,12 +115,16 @@ pub async fn link_action_gates(
     .await
     .map_err(|e| database_error_with_msg(e, "Failed to record action gate jobs"))?;
     sqlx::query(concat!(
-        "INSERT OR REPLACE INTO workflow_action_gate (action_id, trigger_type, unsatisfied_count) \
+        "INSERT OR REPLACE INTO workflow_action_gate \
+         (action_id, trigger_type, unsatisfied_count, runnable_count) \
          SELECT a.id, a.trigger_type, MAX(\
          COALESCE((SELECT COUNT(DISTINCT g.value) FROM json_each(a.job_ids) g), 0), 1) \
          - (SELECT COUNT(*) FROM workflow_action_job l JOIN job j ON j.id = l.job_id \
             WHERE l.action_id = a.id AND ",
         gate_satisfied!(),
+        "), (SELECT COUNT(*) FROM workflow_action_job l JOIN job j ON j.id = l.job_id \
+            WHERE l.action_id = a.id AND ",
+        gate_runnable!(),
         ") FROM workflow_action a WHERE a.id = ? AND ",
         is_job_gated!()
     ))
@@ -625,32 +645,31 @@ where
 
         // For persistent actions, don't mark as executed so other workers can claim it
         // For non-persistent actions, mark as executed
-        // Both statements require executed = 0 and the trigger condition, so a concurrent suppress
-        // wins or loses atomically, and a client holding a stale pending list cannot claim an
-        // action whose condition no longer holds.
+        // Both statements require executed = 0, so a concurrent suppress wins or loses atomically.
+        // They do not re-check the trigger: clients before HTTP API 1.1.0 suppress an action by
+        // claiming it before it fires (`slurm regenerate`, `recover`, `submit`), and must still be
+        // able to.
         let result = if is_persistent {
             // For persistent actions, record the claim but keep executed=0 so other workers can
             // claim it. state/error hold the latest claim's outcome.
             // Note: This simple implementation doesn't track which compute nodes have claimed it
             // A more robust implementation would use a separate workflow_action_claims table
-            sqlx::query(concat!(
-                "UPDATE workflow_action AS a \
+            sqlx::query(
+                "UPDATE workflow_action \
                  SET executed_at = ?, state = 'claimed', error = NULL \
-                 WHERE a.id = ? AND a.executed = 0 AND ",
-                action_triggered!()
-            ))
+                 WHERE id = ? AND executed = 0",
+            )
             .bind(&now)
             .bind(action_id)
             .execute(self.context.pool.as_ref())
             .await
         } else {
-            sqlx::query(concat!(
-                "UPDATE workflow_action AS a \
+            sqlx::query(
+                "UPDATE workflow_action \
                  SET executed = 1, executed_at = ?, executed_by = ?, state = 'claimed', \
                      error = NULL \
-                 WHERE a.id = ? AND a.executed = 0 AND ",
-                action_triggered!()
-            ))
+                 WHERE id = ? AND executed = 0",
+            )
             .bind(&now)
             .bind(compute_node_id)
             .bind(action_id)
@@ -669,13 +688,15 @@ where
                     let response = serde_json::json!({"claimed": true, "action_id": action_id});
                     Ok(ClaimActionResponse::SuccessfulResponse(response))
                 } else {
-                    // Claimed or suppressed since the check above, or not triggered.
-                    let action = self.fetch_action(workflow_id, action_id).await?;
-                    let body = match action {
-                        Some(a) if !a.executed => not_triggered_conflict(action_id),
-                        a => claim_conflict(action_id, a.and_then(|a| a.state).as_deref()),
-                    };
-                    Ok(ClaimActionResponse::ConflictResponse(body))
+                    // Claimed or suppressed between the check above and the update.
+                    let state = self
+                        .fetch_action(workflow_id, action_id)
+                        .await?
+                        .and_then(|a| a.state);
+                    Ok(ClaimActionResponse::ConflictResponse(claim_conflict(
+                        action_id,
+                        state.as_deref(),
+                    )))
                 }
             }
             Err(e) => {
@@ -1034,16 +1055,6 @@ fn claim_conflict(action_id: i64, state: Option<&str>) -> models::ErrorResponse 
     }))
 }
 
-/// 409 body for a claim of an action whose trigger condition does not hold (e.g. a client with a
-/// stale pending list after a gate job was reset).
-fn not_triggered_conflict(action_id: i64) -> models::ErrorResponse {
-    models::ErrorResponse::new(serde_json::json!({
-        "message": format!("Action {} is not triggered", action_id),
-        "claimed": false,
-        "state": "not_triggered",
-    }))
-}
-
 /// Helper methods for workflow actions (not part of the trait)
 impl WorkflowActionsApiImpl {
     /// Fetch one action of a workflow, or None if it does not exist in that workflow.
@@ -1278,5 +1289,8 @@ mod tests {
         );
         assert!(migration.contains("NEW.status IN (0, 1)"));
         assert!(migration.contains("NEW.status NOT IN (5, 6, 7, 8, 9)"));
+        assert!(gate_runnable!().contains("NOT IN (0, 1, 7)"));
+        assert!(migration.contains("NEW.status NOT IN (0, 1, 7)"));
+        assert!(migration.contains("OLD.status NOT IN (0, 1, 7)"));
     }
 }

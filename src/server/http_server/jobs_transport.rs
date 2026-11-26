@@ -1505,8 +1505,9 @@ where
             }
             job.status = Some(status);
             self.manage_job_status_change(&job, run_id).await?;
-            // The original complete_job already counted this job for on_jobs_complete, so
-            // only broadcast the new status and check whether the workflow is now complete.
+            // The status change above updates the job's on_jobs_complete gate counts (SQL
+            // trigger on job.status: pending_failed is unsatisfied, failed is satisfied), so only
+            // broadcast the new status and check whether the workflow is now complete.
             self.event_broadcaster.broadcast(BroadcastEvent {
                 workflow_id: job.workflow_id,
                 timestamp: chrono::Utc::now().timestamp_millis(),
@@ -3153,7 +3154,10 @@ impl<C> Server<C> {
                         .arm_event_actions(workflow_id, "on_workflow_complete")
                         .await
                     {
-                        error!("Failed to arm on_workflow_complete actions: {}", e);
+                        error!(
+                            "Failed to arm on_workflow_complete actions workflow_id={}: {}",
+                            workflow_id, e
+                        );
                     }
                 }
             }

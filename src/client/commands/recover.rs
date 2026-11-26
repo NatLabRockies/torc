@@ -2474,7 +2474,8 @@ fn prompt_scheduler_choice(
 ///
 /// `reinitialize_workflow` re-arms `on_worker_start` actions, `on_workflow_start` actions (unless
 /// only uninitialized jobs were reset), and job-gated actions whose gate jobs it reset; the server
-/// clears `executed` and recomputes `trigger_count` from the current job state. Job-gated actions
+/// clears `executed`, and a job-gated action's trigger is derived from its gate jobs' current
+/// state. Job-gated actions
 /// with untouched gates stay executed and fail the `executed` check below. A re-armed action that
 /// is already satisfied would re-submit its own original allocation count when recovery reuses an
 /// existing scheduler and the user submits a chosen number of allocations directly, which is the

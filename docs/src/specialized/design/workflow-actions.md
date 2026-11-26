@@ -77,9 +77,13 @@ Executes once when all jobs reach terminal states (completed, failed, or cancele
 
 Executes when **all** specified jobs have reached the "ready" state in the current run.
 
-**When it fires**: When no specified job is still `uninitialized` or `blocked`. A job that has moved
-past ready (pending, running, `pending_failed`, finished) still counts, so an action created mid-run
-fires for jobs that are already running.
+**When it fires**: When no specified job is still `uninitialized` or `blocked` and at least one of
+them was not canceled. A job that has moved past ready (pending, running, `pending_failed`,
+finished) still counts, so an action created mid-run fires for jobs that are already running. A job
+canceled because a job it depends on failed (`cancel_on_blocking_job_failure: true`, the default)
+does not hold the action back, but if every specified job was canceled there is nothing to run and
+the action never fires. With `cancel_on_blocking_job_failure: false` the job becomes ready instead
+and counts normally.
 
 **Typical use cases**:
 
@@ -300,14 +304,17 @@ Refer to this
 2. **Non-Persistent Actions**: Execute once per workflow (first worker to claim executes)
 3. **Persistent Actions**: Can be claimed and executed by multiple workers
 4. **Trigger Evaluation**: Each job-based action stores how many of its gate jobs do not yet satisfy
-   its trigger. A database trigger on `job.status` adjusts that number from each job's old and new
-   status, in the same transaction as the status change, so it cannot drift: a retried job, a reset,
-   or a `pending_failed` job is accounted for like any other status change, and polls only check
-   whether the number is zero. A claim re-checks the condition in the same statement, so a client
-   holding an out-of-date pending list cannot claim an action that is no longer triggered (409,
-   `state: not_triggered`). `trigger_count` in the API is the number of gate jobs satisfying the
-   trigger now. Event triggers (`on_workflow_start`, `on_workflow_complete`, `on_worker_*`) are
-   armed once when the event happens.
+   its trigger (and, for `on_jobs_ready`, how many are past blocked and not canceled). Database
+   triggers on `job` adjust these numbers from each job's old and new status, or remove a deleted
+   job from them, in the same transaction as the change, so they cannot drift: a retried job, a
+   reset, or a `pending_failed` job is accounted for like any other status change, and polls only
+   compare the numbers. A claim does not re-check the condition, so older clients can still suppress
+   an action by claiming it before it fires. For a job-based action, `trigger_count` in the API is
+   `required_triggers` minus the number of unsatisfied gate jobs: a count of satisfied gates when
+   `required_triggers` equals the number of gate jobs (actions created through the API), but only 0
+   or 1 for actions created from a spec, which have `required_triggers: 1`. Event triggers
+   (`on_workflow_start`, `on_workflow_complete`, `on_worker_*`) are armed once when the event
+   happens.
 5. **Immediate Availability**: Worker lifecycle actions are immediately available after workflow
    initialization
 
