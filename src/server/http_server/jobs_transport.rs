@@ -1483,6 +1483,14 @@ where
             );
         }
 
+        if status == models::JobStatus::Disabled {
+            return Ok(
+                ManageStatusChangeResponse::UnprocessableContentErrorResponse(
+                    message_error_response("Job status 'disabled' is deprecated and cannot be set"),
+                ),
+            );
+        }
+
         // Completion statuses go through complete_job, which records the result. The one
         // exception is resolving a PendingFailed job to Failed (its result already exists),
         // when AI classification decides the failure is permanent.

@@ -236,7 +236,7 @@ Job status values are stored as INTEGER (0-10) in the database, not strings:
 - 6 = failed
 - 7 = canceled
 - 8 = terminated
-- 9 = disabled
+- 9 = disabled (deprecated: the server rejects setting it; kept so old rows parse)
 - 10 = pending_failed (awaiting AI classification)
 
 ### Resource Formats

@@ -2832,15 +2832,14 @@ where
             ));
         }
 
-        // Restriction 2: Updating job status is not allowed, except to Disabled
+        // Restriction 2: Updating job status is not allowed
         if let Some(new_status) = &body.status
             && let Some(ref existing_status) = existing_job.status
             && *new_status != *existing_status
-            && *new_status != models::JobStatus::Disabled
         {
             return Ok(UpdateJobResponse::UnprocessableContentErrorResponse(
                 message_error_response(
-                    "Cannot update job status - this field is immutable after job creation (except to Disabled)",
+                    "Cannot update job status - this field is immutable after job creation",
                 ),
             ));
         }

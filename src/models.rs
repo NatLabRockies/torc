@@ -348,6 +348,7 @@ pub enum JobStatus {
     Failed,
     Canceled,
     Terminated,
+    /// Deprecated: the server rejects requests that set it. Kept so stored rows still parse.
     Disabled,
     PendingFailed,
 }

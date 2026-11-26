@@ -81,9 +81,9 @@ Executes when **all** specified jobs have reached the "ready" state.
 them was not canceled. A job that has moved past ready (pending, running, `pending_failed`,
 finished) still counts, so an action created mid-run fires for jobs that are already running. A job
 canceled because a job it depends on failed (`cancel_on_blocking_job_failure: true`, the default)
-does not hold the action back, and neither does a disabled job, but if every specified job was
-canceled or disabled there is nothing to run and the action never fires. With
-`cancel_on_blocking_job_failure: false` the job becomes ready instead and counts normally.
+does not hold the action back, but if every specified job was canceled there is nothing to run and
+the action never fires. With `cancel_on_blocking_job_failure: false` the job becomes ready instead
+and counts normally.
 
 **Typical use cases**:
 
@@ -107,7 +107,7 @@ each job becomes ready.
 #### `on_jobs_complete`
 
 Executes when **all** specified jobs reach terminal states (completed, failed, canceled, or
-terminated). A disabled job never completes, so it holds the action back.
+terminated).
 
 **When it fires**: When the last specified job finishes execution. A job awaiting AI classification
 (`pending_failed`) is not finished yet, and a failed job that is retried goes back to ready, so the
@@ -305,17 +305,17 @@ Refer to this
 2. **Non-Persistent Actions**: Execute once per workflow (first worker to claim executes)
 3. **Persistent Actions**: Can be claimed and executed by multiple workers
 4. **Trigger Evaluation**: Each job-based action stores how many of its gate jobs do not yet satisfy
-   its trigger (and, for `on_jobs_ready`, how many are past blocked and neither canceled nor
-   disabled). Database triggers on `job` adjust these numbers from each job's old and new status, or
-   remove a deleted job from them, in the same transaction as the change, so they cannot drift: a
-   retried job, a reset, or a `pending_failed` job is accounted for like any other status change,
-   and polls only compare the numbers. A claim does not re-check the condition, so older clients can
-   still suppress an action by claiming it before it fires. For a job-based action, `trigger_count`
-   in the API is `required_triggers` minus the number of unsatisfied gate jobs (one more when none
-   is unsatisfied but the action still cannot fire, so it never looks triggered): the count of
-   satisfied gates, since the server sets `required_triggers` to the number of gate jobs. Event
-   triggers (`on_workflow_start`, `on_workflow_complete`, `on_worker_*`) are armed once when the
-   event happens.
+   its trigger (and, for `on_jobs_ready`, how many are past blocked and not canceled). Database
+   triggers on `job` adjust these numbers from each job's old and new status, or remove a deleted
+   job from them, in the same transaction as the change, so they cannot drift: a retried job, a
+   reset, or a `pending_failed` job is accounted for like any other status change, and polls only
+   compare the numbers. A claim does not re-check the condition, so older clients can still suppress
+   an action by claiming it before it fires. For a job-based action, `trigger_count` in the API is
+   `required_triggers` minus the number of unsatisfied gate jobs (one more when none is unsatisfied
+   but the action still cannot fire, so it never looks triggered): the count of satisfied gates,
+   since the server sets `required_triggers` to the number of gate jobs. Event triggers
+   (`on_workflow_start`, `on_workflow_complete`, `on_worker_*`) are armed once when the event
+   happens.
 5. **Immediate Availability**: Worker lifecycle actions are immediately available after workflow
    initialization
 
@@ -431,7 +431,7 @@ flowchart TD
     trig -- "on_workflow_complete<br/>on_worker_start / on_worker_complete" --> rearm
     trig -- "on_jobs_ready /<br/>on_jobs_complete" --> reset{Did this initialize<br/>reset any gate job?<br/>touched it and left it<br/>Ready or Blocked}
 
-    reset -- "No — gates untouched<br/>(complete, untouched Ready<br/>or Blocked, disabled)" --> keep
+    reset -- "No — gates untouched<br/>(complete, untouched Ready<br/>or Blocked)" --> keep
     reset -- "Yes — a gate will<br/>become ready again" --> rearm
 
     rearm[Re-arm:<br/>executed = 0, state = NULL<br/>action can fire again]
@@ -451,9 +451,9 @@ Per trigger:
   reset job) or its status changed (for example a `Ready` gate pushed back to `Blocked` because its
   upstream job was reset). Such a gate will become ready again in the new run. Gates the initialize
   did not touch keep the action as it is: a gate that is still complete, an untouched `Ready` gate
-  (its allocation may still be queued), an untouched `Blocked` gate, or a disabled gate. A
-  suppressed action is re-armed only when its own gates are reset. A full `torc workflows init`
-  resets every job first, so every gate counts as reset there.
+  (its allocation may still be queued), or an untouched `Blocked` gate. A suppressed action is
+  re-armed only when its own gates are reset. A full `torc workflows init` resets every job first,
+  so every gate counts as reset there.
 - **`on_workflow_start` → keep on a partial reinitialize** (`reinit`, `reset-status --reinit`,
   `recover`, `regenerate`, `watch`). A partial reinit is not a new start, so this stops it from
   re-running start-time setup or re-submitting the original node count. A full `torc workflows init`

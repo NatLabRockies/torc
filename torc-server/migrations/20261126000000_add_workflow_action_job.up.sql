@@ -7,11 +7,11 @@
 -- Status sets (ints pinned by a unit test in src/server/api/workflow_actions.rs):
 -- - unsatisfied_count, gates that do not satisfy the trigger:
 --   - on_jobs_ready: status IN (0, 1)                    -- uninitialized / blocked
---   - on_jobs_complete: status NOT IN (5, 6, 7, 8)       -- not terminal; disabled never completes
--- - runnable_count (on_jobs_ready only), gates past blocked that were not canceled or disabled:
---   status NOT IN (0, 1, 7, 9). A gate canceled because a blocking job failed
---   (cancel_on_blocking_job_failure), or disabled, no longer blocks the action but cannot fire it
---   on its own: on_jobs_ready needs unsatisfied_count = 0 and runnable_count > 0.
+--   - on_jobs_complete: status NOT IN (5, 6, 7, 8)       -- not terminal
+-- - runnable_count (on_jobs_ready only), gates past blocked that were not canceled:
+--   status NOT IN (0, 1, 7). A gate canceled because a blocking job failed
+--   (cancel_on_blocking_job_failure) no longer blocks the action but cannot fire it on its own:
+--   on_jobs_ready needs unsatisfied_count = 0 and runnable_count > 0.
 -- - on_jobs_complete also needs at least one workflow_action_job row, so deleting every gate job
 --   does not fire the action (checked at read time in src/server/api/workflow_actions.rs).
 --
@@ -51,7 +51,7 @@ SELECT a.id, a.trigger_type,
              ELSE j.status IN (5, 6, 7, 8) END),
     (SELECT COUNT(*) FROM workflow_action_job l JOIN job j ON j.id = l.job_id
      WHERE l.action_id = a.id AND a.trigger_type = 'on_jobs_ready'
-       AND j.status NOT IN (0, 1, 7, 9))
+       AND j.status NOT IN (0, 1, 7))
 FROM workflow_action a
 WHERE a.trigger_type IN ('on_jobs_ready', 'on_jobs_complete');
 
@@ -69,13 +69,13 @@ BEGIN
             ELSE (NEW.status NOT IN (5, 6, 7, 8)) - (OLD.status NOT IN (5, 6, 7, 8)) END,
         runnable_count = runnable_count + CASE trigger_type
             WHEN 'on_jobs_ready'
-                THEN (NEW.status NOT IN (0, 1, 7, 9)) - (OLD.status NOT IN (0, 1, 7, 9))
+                THEN (NEW.status NOT IN (0, 1, 7)) - (OLD.status NOT IN (0, 1, 7))
             ELSE 0 END
     FROM workflow_action_job l
     WHERE l.job_id = NEW.id AND workflow_action_gate.action_id = l.action_id
       AND CASE trigger_type
         WHEN 'on_jobs_ready' THEN (NEW.status IN (0, 1)) != (OLD.status IN (0, 1))
-            OR (NEW.status NOT IN (0, 1, 7, 9)) != (OLD.status NOT IN (0, 1, 7, 9))
+            OR (NEW.status NOT IN (0, 1, 7)) != (OLD.status NOT IN (0, 1, 7))
         ELSE (NEW.status NOT IN (5, 6, 7, 8)) != (OLD.status NOT IN (5, 6, 7, 8)) END;
 END;
 
@@ -90,7 +90,7 @@ BEGIN
             WHEN 'on_jobs_ready' THEN OLD.status IN (0, 1)
             ELSE OLD.status NOT IN (5, 6, 7, 8) END,
         runnable_count = runnable_count - (trigger_type = 'on_jobs_ready'
-            AND OLD.status NOT IN (0, 1, 7, 9))
+            AND OLD.status NOT IN (0, 1, 7))
     FROM workflow_action_job l
     WHERE l.job_id = OLD.id AND workflow_action_gate.action_id = l.action_id;
 END;

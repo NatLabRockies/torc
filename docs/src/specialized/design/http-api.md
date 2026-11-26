@@ -428,6 +428,8 @@ Job status is stored and transmitted as integers (0-10):
 | 9     | disabled       |
 | 10    | pending_failed |
 
+`disabled` (9) is deprecated: the server rejects requests that set it.
+
 `pending` (3) is legacy: only claims that omit `run_id` and `compute_node_id` produce it. The torc
 job runner always passes both, so its jobs go from `ready` to `running`.
 

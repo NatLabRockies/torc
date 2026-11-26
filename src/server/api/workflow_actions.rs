@@ -22,21 +22,19 @@ use super::{
 // Trigger conditions for job-gated actions. Each action's gate jobs are rows in
 // workflow_action_job, and workflow_action_gate.unsatisfied_count is the number of gates that do
 // not satisfy the trigger. For on_jobs_ready, runnable_count is the number of gates past blocked
-// that were not canceled or disabled. SQL triggers (migration
+// that were not canceled. SQL triggers (migration
 // 20261126000000_add_workflow_action_job) keep both current on every job status change and job
 // delete, in the same transaction, so a poll only compares counts.
 //
 // Status ints are pinned by `test_status_ints_match_sql`: 0 uninitialized, 1 blocked,
-// 5 completed, 6 failed, 7 canceled, 8 terminated, 9 disabled.
+// 5 completed, 6 failed, 7 canceled, 8 terminated. (9 disabled is deprecated and never set.)
 //
 // - on_jobs_ready: every gate is past uninitialized/blocked (ready, pending, running,
-//   pending_failed, terminal, disabled) and at least one was neither canceled nor disabled. A gate
-//   canceled because a blocking job failed (cancel_on_blocking_job_failure) or disabled does not
-//   hold the action back, but an action whose gates were all canceled or disabled has nothing to
-//   run and never fires. With cancel_on_blocking_job_failure = false such a gate becomes ready and
+//   pending_failed, terminal) and at least one was not canceled. A gate canceled because a
+//   blocking job failed (cancel_on_blocking_job_failure) does not hold the action back, but an
+//   action whose gates were all canceled has nothing to run and never fires. With cancel_on_blocking_job_failure = false such a gate becomes ready and
 //   counts as runnable.
-// - on_jobs_complete: the gate is terminal (a disabled gate never completes, so it holds the
-//   action back), and at least one gate job still exists
+// - on_jobs_complete: the gate is terminal, and at least one gate job still exists
 //   (deleting every gate does not fire the action). pending_failed is not complete: the action
 //   waits for AI classification to settle the job.
 //
@@ -49,10 +47,10 @@ macro_rules! gate_satisfied {
     };
 }
 
-/// on_jobs_ready gates counted in `runnable_count`: past blocked, not canceled, not disabled.
+/// on_jobs_ready gates counted in `runnable_count`: past blocked, not canceled.
 macro_rules! gate_runnable {
     () => {
-        "a.trigger_type = 'on_jobs_ready' AND j.status NOT IN (0, 1, 7, 9)"
+        "a.trigger_type = 'on_jobs_ready' AND j.status NOT IN (0, 1, 7)"
     };
 }
 
@@ -1199,7 +1197,7 @@ impl WorkflowActionsApiImpl {
     ///   the action's gate jobs** (`reset_gate_job_ids`, computed by the caller with
     ///   [`reset_gate_job_ids`]: gates the initialize touched that end `Ready` or `Blocked`, i.e.
     ///   jobs that will become ready again in the new run). Gates left untouched — still complete, still `Ready`
-    ///   from before, disabled — mean the event is not recurring, and re-firing would duplicate its
+    ///   from before — mean the event is not recurring, and re-firing would duplicate its
     ///   side effect (a second allocation, a re-run command). This holds for a full initialize too:
     ///   `torc workflows init` resets every job first, so every gate shows up as reset.
     /// - `on_workflow_start` → **keep** on a partial reinitialize (`only_uninitialized = true`): a
@@ -1356,7 +1354,6 @@ mod tests {
             (JobStatus::Failed, 6),
             (JobStatus::Canceled, 7),
             (JobStatus::Terminated, 8),
-            (JobStatus::Disabled, 9),
         ];
         for (status, n) in ints {
             assert_eq!(status.to_int(), n, "{status:?}");
@@ -1369,8 +1366,8 @@ mod tests {
         );
         assert!(migration.contains("NEW.status IN (0, 1)"));
         assert!(migration.contains("NEW.status NOT IN (5, 6, 7, 8)"));
-        assert!(gate_runnable!().contains("NOT IN (0, 1, 7, 9)"));
-        assert!(migration.contains("NEW.status NOT IN (0, 1, 7, 9)"));
-        assert!(migration.contains("OLD.status NOT IN (0, 1, 7, 9)"));
+        assert!(gate_runnable!().contains("NOT IN (0, 1, 7)"));
+        assert!(migration.contains("NEW.status NOT IN (0, 1, 7)"));
+        assert!(migration.contains("OLD.status NOT IN (0, 1, 7)"));
     }
 }

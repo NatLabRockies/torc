@@ -5130,22 +5130,6 @@ fn test_all_canceled_gates_do_not_look_triggered(start_server: &ServerProcess) {
     assert!(!action_looks_triggered(config, workflow_id, action_id));
 }
 
-/// Disabled gates have nothing to run: an on_jobs_ready action gated only on them never fires.
-#[rstest]
-fn test_on_jobs_ready_does_not_fire_when_all_gates_disabled(start_server: &ServerProcess) {
-    let config = &start_server.config;
-    let (_m, workflow_id, jobs, action_id, run_id, _cn) =
-        gated_workflow(config, "all_disabled_gates", "on_jobs_ready", &["a", "b"]);
-    assert!(action_is_pending(config, workflow_id, action_id));
-
-    for job_id in &jobs {
-        apis::jobs_api::manage_status_change(config, *job_id, JobStatus::Disabled, run_id)
-            .expect("disable gate");
-    }
-    assert!(!action_is_pending(config, workflow_id, action_id));
-    assert!(!action_looks_triggered(config, workflow_id, action_id));
-}
-
 /// Deleting every gate of an on_jobs_complete action leaves nothing to wait on: it never fires.
 #[rstest]
 fn test_on_jobs_complete_does_not_fire_when_all_gates_deleted(start_server: &ServerProcess) {
@@ -5272,7 +5256,7 @@ fn assert_422<T: std::fmt::Debug, E: std::fmt::Debug>(result: Result<T, apis::Er
     }
 }
 
-/// Job-gated action validation, disabled gates, and gate-job deletion.
+/// Job-gated action validation and gate-job deletion.
 #[rstest]
 fn test_job_gated_action_gates_validation_disabled_and_delete(start_server: &ServerProcess) {
     let config = &start_server.config;
@@ -5300,14 +5284,7 @@ fn test_job_gated_action_gates_validation_disabled_and_delete(start_server: &Ser
     assert_422(create(None));
     assert_422(create(Some(vec![a_id, a_id])));
 
-    // Disabled gates never complete, so they hold on_jobs_complete back.
     let action_id = create(Some(vec![a_id, b_id])).unwrap().id.unwrap();
-    for job in [a, b] {
-        let mut disabled = job.clone();
-        disabled.status = Some(JobStatus::Disabled);
-        apis::jobs_api::update_job(config, job.id.unwrap(), disabled).unwrap();
-    }
-    assert!(!action_is_pending(config, workflow_id, action_id));
 
     // Deleting a gate job removes it from job_ids and required_triggers.
     apis::jobs_api::delete_job(config, b_id).unwrap();
