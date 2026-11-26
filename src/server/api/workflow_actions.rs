@@ -35,7 +35,8 @@ use super::{
 //   hold the action back, but an action whose gates were all canceled or disabled has nothing to
 //   run and never fires. With cancel_on_blocking_job_failure = false such a gate becomes ready and
 //   counts as runnable.
-// - on_jobs_complete: the gate is terminal or disabled, and at least one gate job still exists
+// - on_jobs_complete: the gate is terminal (a disabled gate never completes, so it holds the
+//   action back), and at least one gate job still exists
 //   (deleting every gate does not fire the action). pending_failed is not complete: the action
 //   waits for AI classification to settle the job.
 //
@@ -44,7 +45,7 @@ use super::{
 macro_rules! gate_satisfied {
     () => {
         "CASE a.trigger_type WHEN 'on_jobs_ready' THEN j.status NOT IN (0, 1) \
-         ELSE j.status IN (5, 6, 7, 8, 9) END"
+         ELSE j.status IN (5, 6, 7, 8) END"
     };
 }
 
@@ -105,6 +106,33 @@ macro_rules! action_columns {
              a.is_recovery, a.state, a.error"
         )
     };
+}
+
+/// Remove deleted gate jobs from their actions' `job_ids` and `required_triggers`, so an export
+/// of the workflow does not carry ids that no longer exist. `deleted_ids` is a SQL query selecting
+/// the ids of the jobs being deleted, with `?1` bound to `arg`. Call it in the transaction that
+/// deletes the jobs, before the delete (it reads `workflow_action_job`). `required_triggers` stays
+/// at least 1 so an action with no gates left never looks triggered.
+pub async fn prune_deleted_gates(
+    conn: &mut sqlx::SqliteConnection,
+    deleted_ids: &'static str,
+    arg: i64,
+) -> Result<(), ApiError> {
+    let sql = format!(
+        "UPDATE workflow_action SET \
+         job_ids = (SELECT json_group_array(g.value) FROM json_each(workflow_action.job_ids) g \
+                    WHERE g.value NOT IN ({deleted_ids})), \
+         required_triggers = MAX((SELECT COUNT(*) FROM json_each(workflow_action.job_ids) g \
+                                  WHERE g.value NOT IN ({deleted_ids})), 1) \
+         WHERE id IN (SELECT action_id FROM workflow_action_job WHERE job_id IN ({deleted_ids}))"
+    );
+    // deleted_ids is a literal from the caller; job ids are bound.
+    sqlx::query(sqlx::AssertSqlSafe(&*sql))
+        .bind(arg)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| database_error_with_msg(e, "Failed to prune deleted gate jobs"))?;
+    Ok(())
 }
 
 /// Record a job-gated action's gate jobs in `workflow_action_job` and its `workflow_action_gate`
@@ -407,16 +435,18 @@ where
             );
         }
 
-        // A job-gated action's gates must be existing jobs in this workflow. An empty or foreign
-        // gate list would leave the action unable to fire, so reject it here.
-        if (body.trigger_type == "on_jobs_ready" || body.trigger_type == "on_jobs_complete")
-            && let Some(ref ids) = body.job_ids
-        {
-            let mut unique = ids.clone();
+        // A job-gated action's gates must be distinct, existing jobs in this workflow. A missing,
+        // empty or foreign gate list would leave the action unable to fire, and a duplicate would
+        // make required_triggers overstate the gate count, so reject them here.
+        if body.trigger_type == "on_jobs_ready" || body.trigger_type == "on_jobs_complete" {
+            let ids = body.job_ids.as_deref().unwrap_or_default();
+            let mut unique = ids.to_vec();
             unique.sort_unstable();
             unique.dedup();
             let msg = if unique.is_empty() {
                 Some("job_ids must not be empty for a job-based trigger".to_string())
+            } else if unique.len() != ids.len() {
+                Some("job_ids must not contain duplicate ids".to_string())
             } else {
                 let found: i64 = sqlx::query_scalar(
                     "SELECT COUNT(*) FROM job WHERE workflow_id = ? \
@@ -452,16 +482,11 @@ where
         let action_config_str = body.action_config.to_string();
 
         // Calculate required_triggers based on trigger type and job_ids
+        // Job-based triggers need one per (validated, distinct) gate job; others need 1.
         let required_triggers =
             if body.trigger_type == "on_jobs_ready" || body.trigger_type == "on_jobs_complete" {
-                // For job-based triggers, count the number of job IDs
-                if let Some(ref ids) = body.job_ids {
-                    ids.len() as i64
-                } else {
-                    1 // Default if no job_ids specified
-                }
+                body.job_ids.as_ref().map_or(1, |ids| ids.len() as i64)
             } else {
-                // For workflow/worker triggers, only need 1 trigger
                 1
             };
 
@@ -1337,13 +1362,13 @@ mod tests {
             assert_eq!(status.to_int(), n, "{status:?}");
         }
         assert!(gate_satisfied!().contains("NOT IN (0, 1)"));
-        assert!(gate_satisfied!().contains("IN (5, 6, 7, 8, 9)"));
+        assert!(gate_satisfied!().contains("IN (5, 6, 7, 8)"));
         // The SQL trigger that maintains unsatisfied_count must use the same status sets.
         let migration = include_str!(
             "../../../torc-server/migrations/20261126000000_add_workflow_action_job.up.sql"
         );
         assert!(migration.contains("NEW.status IN (0, 1)"));
-        assert!(migration.contains("NEW.status NOT IN (5, 6, 7, 8, 9)"));
+        assert!(migration.contains("NEW.status NOT IN (5, 6, 7, 8)"));
         assert!(gate_runnable!().contains("NOT IN (0, 1, 7, 9)"));
         assert!(migration.contains("NEW.status NOT IN (0, 1, 7, 9)"));
         assert!(migration.contains("OLD.status NOT IN (0, 1, 7, 9)"));

@@ -4249,13 +4249,17 @@ impl WorkflowSpec {
                 // Resolve job_names and job_name_regexes to job_ids
                 let job_ids =
                     if action_spec.jobs.is_some() || action_spec.job_name_regexes.is_some() {
+                        // Distinct ids in match order: the server rejects duplicate gates.
                         let mut matched_job_ids = Vec::new();
+                        let mut seen = std::collections::HashSet::new();
 
                         // Match exact job names
                         if let Some(ref patterns) = action_spec.jobs {
                             for pattern in patterns {
                                 if let Some(job_id) = job_name_to_id.get(pattern) {
-                                    matched_job_ids.push(*job_id);
+                                    if seen.insert(*job_id) {
+                                        matched_job_ids.push(*job_id);
+                                    }
                                 } else {
                                     return Err(format!(
                                         "Action references job '{}' which does not exist",
@@ -4274,7 +4278,7 @@ impl WorkflowSpec {
                                     .map_err(|e| format!("Invalid regex '{}': {}", regex_str, e))?;
 
                                 for (job_name, job_id) in job_name_to_id {
-                                    if re.is_match(job_name) && !matched_job_ids.contains(job_id) {
+                                    if re.is_match(job_name) && seen.insert(*job_id) {
                                         matched_job_ids.push(*job_id);
                                     }
                                 }

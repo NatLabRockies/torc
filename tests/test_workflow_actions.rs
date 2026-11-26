@@ -122,7 +122,7 @@ fn test_create_workflow_action_schedule_nodes(start_server: &ServerProcess) {
 
     let action_body = workflow_action(
         workflow_id,
-        "on_jobs_ready",
+        "on_workflow_start",
         "schedule_nodes",
         action_config,
         None,
@@ -359,6 +359,7 @@ fn test_multiple_actions_different_triggers(start_server: &ServerProcess) {
     let config = &start_server.config;
     let workflow = create_test_workflow(config, "action_multi_trigger_workflow");
     let workflow_id = workflow.id.unwrap();
+    let gate = create_test_job(config, workflow_id, "gate").unwrap().id;
 
     // Create actions with different trigger types
     let triggers = vec![
@@ -373,8 +374,9 @@ fn test_multiple_actions_different_triggers(start_server: &ServerProcess) {
             "commands": [format!("echo 'Trigger: {}'", trigger)]
         });
 
+        let job_ids = trigger.starts_with("on_jobs_").then(|| vec![gate.unwrap()]);
         let action_body =
-            workflow_action(workflow_id, trigger, "run_commands", action_config, None);
+            workflow_action(workflow_id, trigger, "run_commands", action_config, job_ids);
 
         apis::workflow_actions_api::create_workflow_action(config, workflow_id, action_body)
             .unwrap_or_else(|_| panic!("Failed to create action for trigger: {}", trigger));
@@ -941,7 +943,7 @@ fn test_update_action_cli_typed_flags(start_server: &ServerProcess) {
         workflow_id,
         workflow_action(
             workflow_id,
-            "on_jobs_ready",
+            "on_workflow_start",
             "schedule_nodes",
             json!({
                 "scheduler_type": "slurm",
@@ -1012,7 +1014,7 @@ fn test_update_action_cli_json_payload(start_server: &ServerProcess) {
         workflow_id,
         workflow_action(
             workflow_id,
-            "on_jobs_ready",
+            "on_workflow_start",
             "schedule_nodes",
             json!({ "scheduler_type": "slurm", "scheduler_id": 1, "num_allocations": 2 }),
             None,
@@ -1064,7 +1066,7 @@ fn test_update_action_cli_flags_override_json(start_server: &ServerProcess) {
         workflow_id,
         workflow_action(
             workflow_id,
-            "on_jobs_ready",
+            "on_workflow_start",
             "schedule_nodes",
             json!({ "scheduler_type": "slurm", "scheduler_id": 1, "num_allocations": 2 }),
             None,
@@ -1123,7 +1125,7 @@ fn test_update_action_cli_no_fields_errors(start_server: &ServerProcess) {
         workflow_id,
         workflow_action(
             workflow_id,
-            "on_jobs_ready",
+            "on_workflow_start",
             "schedule_nodes",
             json!({ "scheduler_type": "slurm", "scheduler_id": 1 }),
             None,
@@ -1221,7 +1223,7 @@ fn test_delete_action_cli_json_mode(start_server: &ServerProcess) {
         workflow_id,
         workflow_action(
             workflow_id,
-            "on_jobs_ready",
+            "on_workflow_start",
             "schedule_nodes",
             json!({ "scheduler_type": "slurm", "scheduler_id": 1 }),
             None,
@@ -1260,7 +1262,7 @@ fn test_delete_action_cli_no_prompts(start_server: &ServerProcess) {
         workflow_id,
         workflow_action(
             workflow_id,
-            "on_jobs_ready",
+            "on_workflow_start",
             "schedule_nodes",
             json!({ "scheduler_type": "slurm", "scheduler_id": 1 }),
             None,
@@ -1309,7 +1311,7 @@ fn test_delete_workflow_action_success(start_server: &ServerProcess) {
         workflow_id,
         workflow_action(
             workflow_id,
-            "on_jobs_ready",
+            "on_workflow_start",
             "schedule_nodes",
             json!({ "scheduler_type": "slurm", "scheduler_id": 1 }),
             None,
@@ -1356,7 +1358,7 @@ fn test_delete_workflow_action_wrong_workflow(start_server: &ServerProcess) {
         workflow_a_id,
         workflow_action(
             workflow_a_id,
-            "on_jobs_ready",
+            "on_workflow_start",
             "schedule_nodes",
             json!({ "scheduler_type": "slurm", "scheduler_id": 1 }),
             None,
@@ -4128,7 +4130,7 @@ fn test_update_workflow_action_partial_merge(start_server: &ServerProcess) {
     // Create a schedule_nodes action with several fields
     let action_body = workflow_action(
         workflow_id,
-        "on_jobs_ready",
+        "on_workflow_start",
         "schedule_nodes",
         json!({
             "scheduler_type": "slurm",
@@ -4199,7 +4201,7 @@ fn test_update_workflow_action_invalid_field_rejected(start_server: &ServerProce
 
     let action_body = workflow_action(
         workflow_id,
-        "on_jobs_ready",
+        "on_workflow_start",
         "schedule_nodes",
         json!({ "scheduler_type": "slurm", "scheduler_id": 1 }),
         None,
@@ -4271,7 +4273,7 @@ fn test_update_workflow_action_wrong_workflow(start_server: &ServerProcess) {
 
     let action_body = workflow_action(
         workflow_a_id,
-        "on_jobs_ready",
+        "on_workflow_start",
         "schedule_nodes",
         json!({ "scheduler_type": "slurm", "scheduler_id": 1 }),
         None,
@@ -4314,7 +4316,7 @@ fn test_update_workflow_action_empty_and_non_object_body(start_server: &ServerPr
 
     let action_body = workflow_action(
         workflow_id,
-        "on_jobs_ready",
+        "on_workflow_start",
         "schedule_nodes",
         json!({ "scheduler_type": "slurm", "scheduler_id": 1 }),
         None,
@@ -5205,13 +5207,12 @@ fn test_create_job_gated_action_rejects_foreign_job_ids(start_server: &ServerPro
         result.is_err(),
         "job ids from another workflow should be rejected"
     );
-    // Duplicates of a valid id are fine.
-    apis::workflow_actions_api::create_workflow_action(
+    // Duplicates of a valid id are rejected.
+    assert_422(apis::workflow_actions_api::create_workflow_action(
         config,
         workflow_id,
         action(vec![own_job, own_job]),
-    )
-    .expect("own job ids should be accepted");
+    ));
 }
 
 #[cfg(feature = "server-bin")]
@@ -5261,5 +5262,73 @@ fn test_delete_workflow_removes_action_gate_rows(start_server: &ServerProcess) {
         (links, gates),
         (0, 0),
         "action gate rows must not outlive the workflow"
+    );
+}
+
+fn assert_422<T: std::fmt::Debug, E: std::fmt::Debug>(result: Result<T, apis::Error<E>>) {
+    match result {
+        Err(apis::Error::ResponseError(ref r)) => assert_eq!(r.status, 422, "{:?}", r.content),
+        other => panic!("Expected 422 ResponseError, got {:?}", other),
+    }
+}
+
+/// Job-gated action validation, disabled gates, and gate-job deletion.
+#[rstest]
+fn test_job_gated_action_gates_validation_disabled_and_delete(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let workflow = create_test_workflow(config, "action_gate_edge_cases");
+    let workflow_id = workflow.id.unwrap();
+    let a = create_test_job(config, workflow_id, "a").unwrap();
+    let b = create_test_job(config, workflow_id, "b").unwrap();
+    let c = create_test_job(config, workflow_id, "c").unwrap();
+    let (a_id, b_id, c_id) = (a.id.unwrap(), b.id.unwrap(), c.id.unwrap());
+    let create = |job_ids| {
+        apis::workflow_actions_api::create_workflow_action(
+            config,
+            workflow_id,
+            workflow_action(
+                workflow_id,
+                "on_jobs_complete",
+                "schedule_nodes",
+                schedule_nodes_config(),
+                job_ids,
+            ),
+        )
+    };
+
+    // Missing and duplicate gate lists are rejected.
+    assert_422(create(None));
+    assert_422(create(Some(vec![a_id, a_id])));
+
+    // Disabled gates never complete, so they hold on_jobs_complete back.
+    let action_id = create(Some(vec![a_id, b_id])).unwrap().id.unwrap();
+    for job in [a, b] {
+        let mut disabled = job.clone();
+        disabled.status = Some(JobStatus::Disabled);
+        apis::jobs_api::update_job(config, job.id.unwrap(), disabled).unwrap();
+    }
+    assert!(!action_is_pending(config, workflow_id, action_id));
+
+    // Deleting a gate job removes it from job_ids and required_triggers.
+    apis::jobs_api::delete_job(config, b_id).unwrap();
+    let action = fetch_action(config, workflow_id, action_id);
+    assert_eq!(action.job_ids, Some(vec![a_id]));
+    assert_eq!(action.required_triggers, 1);
+    assert!(!action_is_pending(config, workflow_id, action_id));
+
+    // With every gate deleted, job_ids is empty and the action never looks triggered.
+    apis::jobs_api::delete_job(config, a_id).unwrap();
+    let action = fetch_action(config, workflow_id, action_id);
+    assert_eq!(action.job_ids, Some(vec![]));
+    assert_eq!(action.required_triggers, 1);
+    assert_eq!(action.trigger_count, 0);
+    assert!(!action_is_pending(config, workflow_id, action_id));
+
+    // Deleting all of a workflow's jobs prunes every gate too.
+    let other_id = create(Some(vec![c_id])).unwrap().id.unwrap();
+    apis::jobs_api::delete_jobs(config, workflow_id).unwrap();
+    assert_eq!(
+        fetch_action(config, workflow_id, other_id).job_ids,
+        Some(vec![])
     );
 }

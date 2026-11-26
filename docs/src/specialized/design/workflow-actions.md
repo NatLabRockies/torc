@@ -75,7 +75,7 @@ Executes once when all jobs reach terminal states (completed, failed, or cancele
 
 #### `on_jobs_ready`
 
-Executes when **all** specified jobs have reached the "ready" state in the current run.
+Executes when **all** specified jobs have reached the "ready" state.
 
 **When it fires**: When no specified job is still `uninitialized` or `blocked` and at least one of
 them was not canceled. A job that has moved past ready (pending, running, `pending_failed`,
@@ -107,12 +107,12 @@ each job becomes ready.
 #### `on_jobs_complete`
 
 Executes when **all** specified jobs reach terminal states (completed, failed, canceled, or
-terminated).
+terminated). A disabled job never completes, so it holds the action back.
 
 **When it fires**: When the last specified job finishes execution. A job awaiting AI classification
 (`pending_failed`) is not finished yet, and a failed job that is retried goes back to ready, so the
-action waits for the retry. Deleting a specified job removes it from the set; if every specified job
-is deleted, the action never fires.
+action waits for the retry. Deleting a specified job removes it from the action's `job_ids`; if
+every specified job is deleted, the action never fires.
 
 **Typical use cases**:
 

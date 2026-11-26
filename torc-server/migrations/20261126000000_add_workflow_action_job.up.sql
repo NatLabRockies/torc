@@ -7,7 +7,7 @@
 -- Status sets (ints pinned by a unit test in src/server/api/workflow_actions.rs):
 -- - unsatisfied_count, gates that do not satisfy the trigger:
 --   - on_jobs_ready: status IN (0, 1)                    -- uninitialized / blocked
---   - on_jobs_complete: status NOT IN (5, 6, 7, 8, 9)    -- not terminal or disabled
+--   - on_jobs_complete: status NOT IN (5, 6, 7, 8)       -- not terminal; disabled never completes
 -- - runnable_count (on_jobs_ready only), gates past blocked that were not canceled or disabled:
 --   status NOT IN (0, 1, 7, 9). A gate canceled because a blocking job failed
 --   (cancel_on_blocking_job_failure), or disabled, no longer blocks the action but cannot fire it
@@ -48,7 +48,7 @@ SELECT a.id, a.trigger_type,
     - (SELECT COUNT(*) FROM workflow_action_job l JOIN job j ON j.id = l.job_id
        WHERE l.action_id = a.id
          AND CASE a.trigger_type WHEN 'on_jobs_ready' THEN j.status NOT IN (0, 1)
-             ELSE j.status IN (5, 6, 7, 8, 9) END),
+             ELSE j.status IN (5, 6, 7, 8) END),
     (SELECT COUNT(*) FROM workflow_action_job l JOIN job j ON j.id = l.job_id
      WHERE l.action_id = a.id AND a.trigger_type = 'on_jobs_ready'
        AND j.status NOT IN (0, 1, 7, 9))
@@ -66,7 +66,7 @@ BEGIN
     UPDATE workflow_action_gate
     SET unsatisfied_count = unsatisfied_count + CASE trigger_type
             WHEN 'on_jobs_ready' THEN (NEW.status IN (0, 1)) - (OLD.status IN (0, 1))
-            ELSE (NEW.status NOT IN (5, 6, 7, 8, 9)) - (OLD.status NOT IN (5, 6, 7, 8, 9)) END,
+            ELSE (NEW.status NOT IN (5, 6, 7, 8)) - (OLD.status NOT IN (5, 6, 7, 8)) END,
         runnable_count = runnable_count + CASE trigger_type
             WHEN 'on_jobs_ready'
                 THEN (NEW.status NOT IN (0, 1, 7, 9)) - (OLD.status NOT IN (0, 1, 7, 9))
@@ -76,7 +76,7 @@ BEGIN
       AND CASE trigger_type
         WHEN 'on_jobs_ready' THEN (NEW.status IN (0, 1)) != (OLD.status IN (0, 1))
             OR (NEW.status NOT IN (0, 1, 7, 9)) != (OLD.status NOT IN (0, 1, 7, 9))
-        ELSE (NEW.status NOT IN (5, 6, 7, 8, 9)) != (OLD.status NOT IN (5, 6, 7, 8, 9)) END;
+        ELSE (NEW.status NOT IN (5, 6, 7, 8)) != (OLD.status NOT IN (5, 6, 7, 8)) END;
 END;
 
 -- A deleted gate job no longer gates its actions: take it out of their counts before the
@@ -88,7 +88,7 @@ BEGIN
     UPDATE workflow_action_gate
     SET unsatisfied_count = unsatisfied_count - CASE trigger_type
             WHEN 'on_jobs_ready' THEN OLD.status IN (0, 1)
-            ELSE OLD.status NOT IN (5, 6, 7, 8, 9) END,
+            ELSE OLD.status NOT IN (5, 6, 7, 8) END,
         runnable_count = runnable_count - (trigger_type = 'on_jobs_ready'
             AND OLD.status NOT IN (0, 1, 7, 9))
     FROM workflow_action_job l

@@ -1595,6 +1595,15 @@ where
         // ponytail: reject-and-replan until workflow action triggering is redesigned.
         let mut keep_action = Vec::with_capacity(body.recovery_actions.len());
         for (i, action) in body.recovery_actions.iter().enumerate() {
+            let mut unique = action.job_ids.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            if unique.len() != action.job_ids.len() {
+                return unprocessable(format!(
+                    "recovery_actions[{}]: job_ids must not contain duplicate ids",
+                    i
+                ));
+            }
             let has_pending = body.schedulers[action.scheduler_index as usize]
                 .job_ids
                 .iter()
