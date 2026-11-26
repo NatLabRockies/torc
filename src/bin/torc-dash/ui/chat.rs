@@ -101,7 +101,7 @@ impl Panel {
     fn send_expr(self) -> String {
         let (_, draft, busy, _) = self.keys();
         format!(
-            "!$chat.{busy} && $chat.{draft}.trim() && (document.getElementById('chat-{p}-scroller')._up = false, @post('{}'))",
+            "!$chat.{busy} && $chat.{draft}.trim() && (document.getElementById('chat-{p}-scroller')._stick = true, @post('{}'))",
             self.url("send"),
             p = self.name()
         )
@@ -376,8 +376,7 @@ fn conversation(p: Panel, conv: Option<&Entry>) -> Markup {
     html! {
         // Follow new content only while the user is at the bottom.
         div.chat-scroller id=(format!("chat-{n}-scroller"))
-            data-on:scroll="el._up = el.scrollHeight - el.scrollTop - el.clientHeight >= 40"
-            data-init="new ResizeObserver(() => el._up || (el.scrollTop = el.scrollHeight)).observe(el.firstElementChild)" {
+            data-init="torcFollow(el)" {
             @match conv {
                 Some(e) => (thread(p, &e.conv.lock().unwrap())),
                 None => (thread(p, &Conv::default())),
@@ -386,7 +385,7 @@ fn conversation(p: Panel, conv: Option<&Entry>) -> Markup {
         div.composer {
             textarea rows="1" placeholder=(placeholder) aria-label="Chat message"
                 data-bind=(format!("chat.{draft}"))
-                data-effect=(format!("$chat.{draft}; el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 200) + 'px'"))
+                data-effect=(format!("$chat.{draft}; torcAutosize(el)"))
                 data-on:keydown=(format!("evt.key === 'Enter' && !evt.shiftKey && !evt.isComposing && (evt.preventDefault(), {})", p.send_expr())) {}
             button.btn.btn-danger data-show=(format!("$chat.{busy}")) style="display:none"
                 data-on:click=(format!("@post('{}')", p.url("stop"))) {

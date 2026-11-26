@@ -19,7 +19,7 @@ use super::Ctx;
 use super::kit::{self, JOB_STATUSES, icon, js};
 use crate::AppState;
 
-const RELOAD: &str = "@get('/ui/tab?content=1')";
+const RELOAD: &str = "@get('/ui/tab?reuse=1&content=1')";
 /// Above this many nodes: lay out left-to-right straight away and draw straight edges.
 const LARGE: usize = 1000;
 /// Above this many nodes, ask before rendering (a multi-megabyte SVG is slow to lay out and draw).
@@ -471,18 +471,8 @@ async fn canvas(st: &AppState, wf: i64, mode: &str, sig: &DagSig) -> Markup {
         return html! { div.card.dag-card { div.overlay { span.error-text { "Failed to lay out the graph." } } } };
     };
     let (gw, gh) = (l.w.max(1.0), l.h.max(1.0));
-    let fit = |svg: &str| {
-        format!(
-            "const r = {svg}.getBoundingClientRect(), s = Math.max(0.001, Math.min(1.2, (r.width - 48) / {gw}, (r.height - 48) / {gh})); \
-             $_dag.s = s; $_dag.x = (r.width - {gw} * s) / 2; $_dag.y = (r.height - {gh} * s) / 2"
-        )
-    };
-    let zoom = |f: f64| {
-        format!(
-            "const r = document.getElementById('dag-svg').getBoundingClientRect(), s = Math.min(3, Math.max(0.001, $_dag.s * {f})); \
-             $_dag.x = r.width / 2 - (r.width / 2 - $_dag.x) * s / $_dag.s; $_dag.y = r.height / 2 - (r.height / 2 - $_dag.y) * s / $_dag.s; $_dag.s = s"
-        )
-    };
+    let fit = |svg: &str| format!("torcDag.fit({svg}, $_dag, {gw}, {gh})");
+    let zoom = |f: f64| format!("torcDag.zoom($_dag, {f})");
     let large = n > LARGE;
     let edge_path = |a: usize, b: usize| {
         let ((x1, y1), (x2, y2)) = (l.pos[a], l.pos[b]);
@@ -509,12 +499,12 @@ async fn canvas(st: &AppState, wf: i64, mode: &str, sig: &DagSig) -> Markup {
     html! {
         div.card.dag-card {
             svg #dag-svg.dag-svg xmlns="http://www.w3.org/2000/svg"
-                data-on:wheel__prevent="const r = el.getBoundingClientRect(), px = evt.clientX - r.left, py = evt.clientY - r.top, s = Math.min(3, Math.max(0.001, $_dag.s * Math.exp(-evt.deltaY * 0.002))); $_dag.x = px - (px - $_dag.x) * s / $_dag.s; $_dag.y = py - (py - $_dag.y) * s / $_dag.s; $_dag.s = s"
-                data-on:pointerdown="el._d = {x: evt.clientX - $_dag.x, y: evt.clientY - $_dag.y, cx: evt.clientX, cy: evt.clientY}; el._m = false"
-                data-on:pointermove="el._d && (el._m = el._m || Math.abs(evt.clientX - el._d.cx) + Math.abs(evt.clientY - el._d.cy) > 4) && (el.hasPointerCapture(evt.pointerId) || el.setPointerCapture(evt.pointerId), $_dag.x = evt.clientX - el._d.x, $_dag.y = evt.clientY - el._d.y)"
+                data-on:wheel__prevent="torcDag.wheel(evt, el, $_dag)"
+                data-on:pointerdown="torcDag.down(evt, el, $_dag)"
+                data-on:pointermove="torcDag.move(evt, el, $_dag)"
                 data-on:pointerup="el._d = null"
                 data-on:pointercancel="el._d = null"
-                data-on:click="const n = evt.target.closest('[data-href]'); !el._m && n && @get(n.dataset.href)"
+                data-on:click="const href = torcDag.target(evt, el); href && @get(href)"
                 data-on:mouseover="$_dag.hover = evt.target.closest('.n')?.dataset.tip || ''"
                 data-on:mouseleave="$_dag.hover = ''" {
                 defs {

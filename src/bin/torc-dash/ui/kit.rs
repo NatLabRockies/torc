@@ -6,7 +6,11 @@
 //! signals; a handler reads the ones it needs with [`Sig`], renders HTML with maud, and answers
 //! with a [`Ui`], which patches elements by id (morphing, so focus and scroll survive).
 
-use std::sync::Arc;
+use std::{
+    any::Any,
+    sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant},
+};
 
 use axum::{
     Json,
@@ -316,8 +320,72 @@ struct Page<T> {
     has_more: bool,
 }
 
-/// Every item of a paginated list endpoint.
-pub async fn list_all<T: DeserializeOwned>(
+/// How [`list_all`] may use the lists it fetched before, set per request with [`FETCH`].
+#[derive(Clone, Copy)]
+pub enum Fetch {
+    /// Always ask torc-server (navigation, manual refresh, after an action).
+    Fresh,
+    /// A timed refresh: reload, except lists over [`AUTO_REFRESH_MAX_ROWS`].
+    Auto,
+    /// Reuse a list fetched within this long (sorting, paging, and filtering a table, which
+    /// show the same data differently).
+    Reuse(Duration),
+}
+
+tokio::task_local! {
+    /// The [`Fetch`] policy of the current request; [`Fetch::Fresh`] outside a scope.
+    pub static FETCH: Fetch;
+}
+
+/// Timed refreshes keep lists bigger than this (100k jobs take seconds to fetch); a manual
+/// refresh reloads them.
+// ponytail: whole-list reload; fetch only changed rows if big tables need live updates.
+pub const AUTO_REFRESH_MAX_ROWS: usize = 10_000;
+
+/// Lists kept for reuse. Small, since one entry can hold 100k rows.
+const LIST_CACHE_SIZE: usize = 16;
+
+type Cached = (Instant, usize, Arc<dyn Any + Send + Sync>);
+/// Last lists fetched, keyed by type, path, and query; oldest first.
+static LIST_CACHE: LazyLock<Mutex<Vec<(String, Cached)>>> = LazyLock::new(Mutex::default);
+
+/// Every item of a paginated list endpoint, reusing a recent fetch when the request's
+/// [`FETCH`] policy allows it.
+pub async fn list_all<T: DeserializeOwned + Clone + Send + Sync + 'static>(
+    st: &AppState,
+    path: &str,
+    query: &[(&str, String)],
+) -> Result<Vec<T>, String> {
+    let key = format!("{}|{path}|{query:?}", std::any::type_name::<T>());
+    let policy = FETCH.try_with(|f| *f).unwrap_or(Fetch::Fresh);
+    let hit = LIST_CACHE
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, c)| c.clone());
+    if let Some((at, len, rows)) = hit {
+        let reuse = match policy {
+            Fetch::Fresh => false,
+            Fetch::Auto => len > AUTO_REFRESH_MAX_ROWS,
+            Fetch::Reuse(max_age) => at.elapsed() < max_age,
+        };
+        if reuse && let Some(rows) = rows.downcast_ref::<Vec<T>>() {
+            return Ok(rows.clone());
+        }
+    }
+    let rows = fetch_all::<T>(st, path, query).await?;
+    let mut cache = LIST_CACHE.lock().unwrap();
+    cache.retain(|(k, _)| *k != key);
+    if cache.len() >= LIST_CACHE_SIZE {
+        cache.remove(0);
+    }
+    let entry: Cached = (Instant::now(), rows.len(), Arc::new(rows.clone()));
+    cache.push((key, entry));
+    Ok(rows)
+}
+
+async fn fetch_all<T: DeserializeOwned>(
     st: &AppState,
     path: &str,
     query: &[(&str, String)],

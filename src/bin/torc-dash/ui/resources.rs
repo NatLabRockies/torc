@@ -17,7 +17,7 @@ use super::Ctx;
 use super::kit::{self, G, Sig, Ui, js, seg_tabs};
 use crate::AppState;
 
-const RELOAD: &str = "@get('/ui/tab?content=1')";
+const RELOAD: &str = "@get('/ui/tab?reuse=1&content=1')";
 const DEFAULT_DIR: &str = "torc_output/resource_utilization";
 const POLL_SECS: u32 = 5;
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;

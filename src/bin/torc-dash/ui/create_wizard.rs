@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
 
 use super::highlight_json;
-use crate::ui::kit::{icon, js};
+use crate::ui::kit::icon;
 
 pub const STEPS: [&str; 6] = [
     "Basics",
@@ -1025,7 +1025,7 @@ pub fn render_opening(w: &Wiz, slurm: Option<(&str, &str)>, opened: Option<i64>)
 fn copy_button(label: &str) -> Markup {
     html! {
         button.btn.btn-sm.btn-ghost type="button"
-            data-on:click=(format!("navigator.clipboard.writeText(document.getElementById('create-spec-json').textContent).then(() => {{ el.textContent = 'Copied'; setTimeout(() => el.textContent = {}, 1500) }})", js(label))) {
+            data-on:click="torcCopy(el, document.getElementById('create-spec-json').textContent)" {
             (label)
         }
     }

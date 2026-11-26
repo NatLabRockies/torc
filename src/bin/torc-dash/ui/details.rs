@@ -14,10 +14,7 @@ mod job;
 #[path = "details_view.rs"]
 pub mod view;
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, LazyLock, Mutex},
-};
+use std::{collections::HashMap, sync::Arc};
 
 use axum::{
     Router,
@@ -35,8 +32,8 @@ use super::kit::{
 };
 use crate::AppState;
 
-/// Re-render after a table interaction; big tables reuse their cached rows (see [`rows_for`]).
-const RELOAD: &str = "@get('/ui/tab?auto=1&content=1')";
+/// Re-render after a table interaction, reusing the fetched rows (see `kit::Fetch`).
+const RELOAD: &str = "@get('/ui/tab?reuse=1&content=1')";
 
 /// (id, label, list endpoint)
 const SUBTABS: [(&str, &str, &str); 11] = [
@@ -88,11 +85,6 @@ const QUICK_FILTERS: [(&str, &str, &str, &str); 8] = [
     ("results", "Failed", "status=failed", "Failed results"),
     ("events", "Errors", "error", "Events mentioning errors"),
 ];
-
-/// Auto-refresh (and sorting/paging) reuses the cached rows of tables bigger than this; a manual
-/// refresh always reloads.
-// ponytail: whole-table reload; fetch only changed rows if large tables need live updates.
-const AUTO_REFRESH_MAX_ROWS: usize = 10_000;
 
 const RERUN_MESSAGE: &str = "Resets the selected jobs to uninitialized and reinitializes the workflow, which also \
     resets the jobs that depend on them. Then run or submit the workflow to execute them.";
@@ -318,34 +310,6 @@ pub fn matches_operator(row: &Value, f: &OperatorFilter) -> bool {
 
 // ============== Rows ==============
 
-/// Last rows per sub-tab of one workflow.
-type Rows = Arc<Vec<Value>>;
-static CACHE: LazyLock<Mutex<(i64, HashMap<String, Rows>)>> =
-    LazyLock::new(|| Mutex::new((0, HashMap::new())));
-
-/// Rows for a sub-tab. An automatic refresh or a table interaction reuses big cached tables.
-async fn rows_for(
-    st: &Arc<AppState>,
-    sub: &str,
-    wf: i64,
-    reuse: bool,
-) -> Result<Arc<Vec<Value>>, String> {
-    let cached = {
-        let c = CACHE.lock().unwrap();
-        (c.0 == wf).then(|| c.1.get(sub).cloned()).flatten()
-    };
-    if reuse && let Some(rows) = cached.filter(|r| r.len() > AUTO_REFRESH_MAX_ROWS) {
-        return Ok(rows);
-    }
-    let rows = Arc::new(load_rows(st, sub, wf).await?);
-    let mut c = CACHE.lock().unwrap();
-    if c.0 != wf {
-        *c = (wf, HashMap::new());
-    }
-    c.1.insert(sub.to_string(), rows.clone());
-    Ok(rows)
-}
-
 async fn load_rows(st: &Arc<AppState>, sub: &str, wf: i64) -> Result<Vec<Value>, String> {
     let q = [("workflow_id", wf.to_string())];
     match sub {
@@ -467,7 +431,7 @@ pub async fn view(st: &Arc<AppState>, cx: &Ctx) -> Markup {
                 kit::get::<Value>(st, &wf_path, &[]),
                 kit::get::<Value>(st, &status_path, &[]),
                 load_counts(st, wf),
-                rows_for(st, sub, wf, cx.auto),
+                load_rows(st, sub, wf),
                 super::workflows::local_runs(st),
             );
             let status = status.ok();
@@ -599,12 +563,12 @@ fn sub_tab(
     wf: i64,
     state: &TableState,
     ns: &DetailsNs,
-    rows: Result<Arc<Vec<Value>>, String>,
+    rows: Result<Vec<Value>, String>,
 ) -> Markup {
     let tns = format!("details.{sub}");
     let (rows, error) = match rows {
         Ok(r) => (r, None),
-        Err(e) => (Arc::new(Vec::new()), Some(e)),
+        Err(e) => (Vec::new(), Some(e)),
     };
     // Operator filters are applied here; plain text is left to the table's own search.
     let op = parse_operator(&state.filter);

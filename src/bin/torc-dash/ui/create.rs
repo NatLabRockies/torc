@@ -440,7 +440,7 @@ fn modal_body(f: &Form) -> Markup {
                         data-on:click="document.getElementById('create-file').click()"
                         data-on:dragover="evt.preventDefault(); el.classList.add('dragging')"
                         data-on:dragleave="el.classList.remove('dragging')"
-                        data-on:drop="evt.preventDefault(); el.classList.remove('dragging'); const i = document.getElementById('create-file'); i.files = evt.dataTransfer.files; i.dispatchEvent(new Event('change'))" {
+                        data-on:drop="torcDrop(evt, el, 'create-file')" {
                         span data-show="!$create.upload.name" { (icon("upload", 28)) }
                         span data-show="$create.upload.name" { (icon("file", 28)) }
                         strong data-show="!$create.upload.name" { "Drop a workflow spec here, or click to choose" }

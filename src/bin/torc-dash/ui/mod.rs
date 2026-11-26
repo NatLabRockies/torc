@@ -21,7 +21,7 @@ mod spec_schema;
 mod wf_dialogs;
 mod workflows;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     Router,
@@ -32,7 +32,7 @@ use maud::{DOCTYPE, Markup, html};
 use serde_json::Value;
 
 use crate::AppState;
-use kit::{G, Sig, Ui, icon};
+use kit::{Fetch, G, Sig, Ui, icon};
 
 /// (id, label, shortcut key, icon).
 pub const TABS: [(&str, &str, &str, &str); 9] = [
@@ -50,12 +50,11 @@ pub const TABS: [(&str, &str, &str, &str); 9] = [
 /// Tabs that work on the selected workflow; the top bar shows the workflow picker for these.
 const WORKFLOW_TABS: [&str; 5] = ["details", "dag", "events", "debugging", "resources"];
 
-/// What a tab's `view` gets: the global signals, all signals (for the tab's own namespace, read
-/// with `kit::ns`), and whether this render is an automatic refresh.
+/// What a tab's `view` gets: the global signals and all signals (for the tab's own namespace,
+/// read with `kit::ns`).
 pub struct Ctx {
     pub g: G,
     pub sig: Value,
-    pub auto: bool,
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
@@ -213,9 +212,12 @@ fn shortcuts_dialog() -> Markup {
 
 #[derive(serde::Deserialize)]
 struct TabQuery {
-    /// An automatic refresh (timer or table interaction): views may reuse cached rows.
+    /// A timed refresh: big lists are reused (`kit::Fetch::Auto`).
     #[serde(default)]
     auto: Option<String>,
+    /// A table interaction (sort, page, filter): lists fetched recently are reused.
+    #[serde(default)]
+    reuse: Option<String>,
     /// Re-render only `#content` (an interaction inside the tab): skip the top bar, the workflow
     /// list, and the ping.
     #[serde(default)]
@@ -241,6 +243,17 @@ async fn tab_handler(
     Query(q): Query<TabQuery>,
     Sig(sig): Sig<Value>,
 ) -> Ui {
+    let policy = if q.reuse.is_some() {
+        Fetch::Reuse(Duration::from_secs(600))
+    } else if q.auto.is_some() {
+        Fetch::Auto
+    } else {
+        Fetch::Fresh
+    };
+    kit::FETCH.scope(policy, render_tab(st, q, sig)).await
+}
+
+async fn render_tab(st: Arc<AppState>, q: TabQuery, sig: Value) -> Ui {
     let mut g: G = serde_json::from_value(sig.clone()).unwrap_or_default();
     let (tab, label) = TABS
         .iter()
@@ -264,14 +277,19 @@ async fn tab_handler(
         list = Some(l);
     }
 
-    let cx = Ctx {
-        g,
-        sig,
-        auto: q.auto.is_some(),
-    };
+    let cx = Ctx { g, sig };
     let list_fut = async {
         match list {
             Some(l) => Some(l),
+            // Switching tabs shows the list the previous tab just fetched.
+            None if workflow_tab && !content_only && q.nav.is_some() => Some(
+                kit::FETCH
+                    .scope(
+                        Fetch::Reuse(Duration::from_secs(15)),
+                        workflow_list(&st, &cx.g),
+                    )
+                    .await,
+            ),
             None if workflow_tab && !content_only => Some(workflow_list(&st, &cx.g).await),
             None => None,
         }

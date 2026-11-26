@@ -113,8 +113,7 @@ async fn start(Path((id, mode)): Path<(i64, String)>) -> Ui {
                 (head(id, &mode, "running"))
                 // Follow the tail unless the user scrolled up.
                 pre #exec-out data-show="!$exec._collapsed"
-                    data-init="new MutationObserver(() => el._stick !== false && (el.scrollTop = el.scrollHeight)).observe(el, {childList: true})"
-                    data-on:scroll="el._stick = el.scrollHeight - el.scrollTop - el.clientHeight < 24" {
+                    data-init="torcFollow(el)" {
                     (lines(&[("info", first)]))
                 }
                 // No retries: a retried POST would start a second run.

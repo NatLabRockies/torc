@@ -26,7 +26,7 @@ use super::kit::{
 };
 use crate::AppState;
 
-const RELOAD: &str = "@get('/ui/tab?content=1')";
+const RELOAD: &str = "@get('/ui/tab?reuse=1&content=1')";
 /// Characters of live-tail output kept per pane.
 const TAIL_MAX_CHARS: usize = 512 * 1024;
 /// Find-in-log matches highlighted.
@@ -414,7 +414,7 @@ async fn log_viewer(base: &str, d: &Dbg) -> Markup {
                 }
             }
             button.btn.btn-sm title="Copy log contents" disabled[content.is_none()]
-                data-on:click="navigator.clipboard.writeText(document.querySelector('.log-view')?.textContent ?? '').then(() => { el.textContent = 'Copied'; setTimeout(() => el.textContent = 'Copy', 1500) })" { "Copy" }
+                data-on:click="torcCopy(el, document.querySelector('.log-view')?.textContent)" { "Copy" }
             button.btn.btn-sm.btn-ghost.btn-icon title="Open in file viewer" aria-label="Open in file viewer"
                 data-on:click=(format!("@get({})", js(&file_url))) { (icon("external", 13)) }
         }

@@ -9,8 +9,8 @@ in [Web Dashboard Design](./dashboard.md).
 
 - **Pure Rust, no build step.** There is no Node.js toolchain or generated TypeScript client. The
   JavaScript is two vendored libraries, Datastar (about 33 KB) and CodeMirror (for the spec editor
-  only), plus two short hand-written files: `shell.js` (preferences, the dashboard token, the action
-  menu, keyboard shortcuts) and `editor.js` (the spec editor).
+  only), plus two short hand-written files: `shell.js` (preferences, the dashboard token, loading
+  feedback, the action menu, keyboard shortcuts, and DOM helpers) and `editor.js` (the spec editor).
 - **Light.** Charts and the dependency graph are SVG drawn on the server, so the page loads no
   charting, graph, or Markdown libraries and works without internet access. CodeMirror (about 140 KB
   gzipped) loads only when the spec editor is opened.
@@ -58,11 +58,16 @@ sequenceDiagram
 - **Tabs are hash routes** (`#/details`). On a hash change the page sets `$tab` and calls
   `GET /ui/tab`, which runs the tab module's `view()` and patches the result into `#content`. The
   same call runs on Refresh, after actions (`Ui::refresh()`), and every `$refresh` seconds while the
-  page is visible (`Ctx::auto` tells a view it is an automatic refresh). Interactions inside a tab
-  (sorting, paging, filters, sub-tabs) call `GET /ui/tab?content=1`, which patches only `#content`
-  and skips the top bar, the workflow list, and the ping. Tab switches add `?nav=1` to cross-fade
-  the new content in (`Ui::patch_animated`). The handler fetches the workflow list, the ping, and
-  the tab's data concurrently.
+  page is visible (`?auto=1`). Interactions inside a tab call `GET /ui/tab?content=1`, which patches
+  only `#content` and skips the top bar, the workflow list, and the ping. Tab switches add `?nav=1`
+  to cross-fade the new content in (`Ui::patch_animated`). The handler fetches the workflow list,
+  the ping, and the tab's data concurrently.
+- **Fetched lists are reused when the data can't have changed.** `kit::list_all` keeps the last few
+  lists it fetched, and the request's `kit::Fetch` policy decides whether to reuse one. Each tab's
+  `RELOAD` (sorting, paging, filtering a table) adds `?reuse=1`; timed refreshes (`?auto=1`) keep
+  lists over 10,000 rows; switching tabs reuses the workflow list for 15 seconds. Everything else,
+  including a manual refresh and the refresh after an action, asks torc-server again. The cache key
+  includes the query, so a filter sent to torc-server is a different list.
 - **Patches morph.** Datastar merges new HTML into elements with the same id, so re-rendering a
   whole tab keeps focus, typed text, scroll positions, and open `<details>`. Elements whose content
   the browser manages (log tails, the chat thread while streaming) are marked `data-ignore-morph`.
@@ -82,8 +87,9 @@ sequenceDiagram
   tails).
 - **`Sig<T>`**, an extractor that deserializes the request's signals into `T`; `G` holds the global
   ones and `ns()` reads one tab's namespace.
-- **torc-server access**: `get`, `api`, and `list_all` (pages through list endpoints) deserialize
-  into `torc::models` types. torc-dash adds its torc-server login (basic auth) to these requests.
+- **torc-server access**: `get`, `api`, and `list_all` (pages through list endpoints and reuses
+  recent lists, above) deserialize into `torc::models` types. torc-dash adds its torc-server login
+  (basic auth) to these requests.
 - **`call`** invokes one of torc-dash's JSON handlers (`cli_*_handler`, chat, file and Slurm
   handlers) in-process and parses its reply, so the UI reuses the same code paths as the `/api/*`
   endpoints and the `torc` CLI. `op` runs a whitelisted CLI command through `build_op`.
@@ -95,12 +101,23 @@ sequenceDiagram
 - Put new routes under `/ui/`; the token guard covers them. A feature that other tabs open exposes a
   URL rather than a function: `GET /ui/job/{id}` (job details), `GET /ui/file?path=` (file viewer),
   `GET /ui/create/open`, `GET /ui/wf/{id}/<dialog>`, `POST /ui/exec/{id}/{mode}`.
+- Every click must show a response at once, even over an SSH tunnel. `shell.js` shows a progress bar
+  for any request slower than 120 ms, and a dimmed backdrop with a spinner while a dialog loads. A
+  new dialog route must be added to `MODAL_ROUTES` in `shell.js`; a background request (polling,
+  checks while typing) to `QUIET`.
+- Keep JavaScript in attributes to one expression: signal assignments and a call. Anything that
+  works with the DOM (observers, clipboard, pointer handling, drag and drop) goes in a named
+  function in `shell.js` (`torcCopy`, `torcFollow`, `torcDrop`, `torcDag`, ...), where it can be
+  read and syntax-checked. Pass signals as arguments (`torcDag.wheel(evt, el, $_dag)`); a signal
+  object passed this way can be assigned to.
 - Simple confirmations use the browser's `confirm()`. Multi-step ones (initialize with missing
   files, delete selected) are dialogs the server returns.
 - When a response removes the element that sent the request (closing a dialog), send signal patches
   before that element patch: Datastar stops reading a response whose initiating element is gone.
 - Colors come from CSS variables, including in SVG, so everything follows the theme.
 - Keep markup per row small: tables can show thousands of rows a page, and job lists can hold 100k.
+- `tests/test_dash_ui.rs` renders every tab, Details sub-tab, and dialog against a real torc-server.
+  Add new tabs and dialogs to it.
 - Verify UI changes in a browser, in light and dark themes, with no console errors.
 
 ## Notable features

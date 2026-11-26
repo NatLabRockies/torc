@@ -426,9 +426,7 @@ pub async fn file_viewer(Query(q): Query<FileQuery>, Sig(s): Sig<DetailsSig>) ->
             div.pathbar {
                 code.grow title=(path) { (path) }
                 @if search { (search_box(&reload)) }
-                button.btn.btn-sm data-on:click=(format!(
-                    "navigator.clipboard.writeText({}).then(() => el.textContent = 'Copied', () => el.textContent = 'Copy failed')",
-                    js(path))) { "Copy path" }
+                button.btn.btn-sm data-on:click=(format!("torcCopy(el, {})", js(path))) { "Copy path" }
             }
             (content)
         }
