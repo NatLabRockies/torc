@@ -365,10 +365,10 @@ nothing, so the existing actions stay in place.</li>
 included, are set to <code>suppressed</code> (and <code>executed</code>), so they cannot fire again and create
 duplicate allocations.</li>
 <li><strong>Create.</strong> The schedulers are created and their jobs are assigned with one bulk update.</li>
-<li><strong>Arm.</strong> Each recovery action's <code>trigger_count</code> is set from its gating jobs' statuses inside the
-transaction. An action whose jobs are all ready is Pending and is submitted by <code>--submit</code>. The
-others wait for their jobs to become ready. A gate job that completes between planning and
-applying is therefore counted.</li>
+<li><strong>Report.</strong> Recovery actions are <code>on_jobs_ready</code> actions, evaluated from their gating jobs'
+statuses like any other job-gated action. The response marks an action Pending when its jobs are
+all ready as of the transaction; <code>--submit</code> submits those. The others fire when their jobs become
+ready.</li>
 </ol>
 <p>Any error from the endpoint fails the command. The request is not idempotent, so the client retries
 it only when it cannot have been applied: the connection was refused, or the server reported lock

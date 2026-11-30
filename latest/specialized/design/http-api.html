@@ -506,6 +506,7 @@ skips the write lock.</p>
 <tr><td>10</td><td>pending_failed</td></tr>
 </tbody></table>
 </div>
+<p><code>disabled</code> (9) is deprecated: the server rejects requests that set it.</p>
 <p><code>pending</code> (3) is legacy: only claims that omit <code>run_id</code> and <code>compute_node_id</code> produce it. The torc
 job runner always passes both, so its jobs go from <code>ready</code> to <code>running</code>.</p>
 <h2 id="api-evolution"><a class="header" href="#api-evolution">API Evolution</a></h2>

@@ -336,7 +336,7 @@ rule-based mechanisms (failure handlers, OOM/timeout detection). It introduces a
 <tr><td>6</td><td>failed</td><td>Failed (terminal)</td></tr>
 <tr><td>7</td><td>canceled</td><td>Canceled by user</td></tr>
 <tr><td>8</td><td>terminated</td><td>Killed by signal</td></tr>
-<tr><td>9</td><td>disabled</td><td>Skipped</td></tr>
+<tr><td>9</td><td>disabled</td><td>Deprecated; never set</td></tr>
 <tr><td><strong>10</strong></td><td><strong>pending_failed</strong></td><td><strong>Awaiting AI classification</strong></td></tr>
 </tbody></table>
 </div>
@@ -374,7 +374,6 @@ rule-based mechanisms (failure handlers, OOM/timeout detection). It introduces a
         JobStatus::Failed,
         JobStatus::Canceled,
         JobStatus::Terminated,
-        JobStatus::Disabled,
     ];
 
     // pending_failed is NOT in this list

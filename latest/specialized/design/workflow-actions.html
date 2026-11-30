@@ -242,9 +242,14 @@ does <strong>not</strong> fire again on a <em>partial</em> reinitialize (<code>t
 </code></pre>
 <h3 id="job-based-triggers"><a class="header" href="#job-based-triggers">Job-Based Triggers</a></h3>
 <h4 id="on_jobs_ready"><a class="header" href="#on_jobs_ready"><code>on_jobs_ready</code></a></h4>
-<p>Executes when <strong>all</strong> specified jobs transition to the "ready" state.</p>
-<p><strong>When it fires</strong>: When the last specified job becomes ready to execute (all dependencies
-satisfied).</p>
+<p>Executes when <strong>all</strong> specified jobs have reached the "ready" state.</p>
+<p><strong>When it fires</strong>: When no specified job is still <code>uninitialized</code> or <code>blocked</code> and at least one of
+them was not canceled. A job that has moved past ready (pending, running, <code>pending_failed</code>,
+finished) still counts, so an action created mid-run fires for jobs that are already running. A job
+canceled because a job it depends on failed (<code>cancel_on_blocking_job_failure: true</code>, the default)
+does not hold the action back, but if every specified job was canceled there is nothing to run and
+the action never fires. With <code>cancel_on_blocking_job_failure: false</code> the job becomes ready instead
+and counts normally.</p>
 <p><strong>Typical use cases</strong>:</p>
 <ul>
 <li>Scheduling Slurm allocations</li>
@@ -262,8 +267,13 @@ satisfied).</p>
 <p><strong>Important</strong>: The action triggers only when <strong>all</strong> matching jobs are ready, not individually as
 each job becomes ready.</p>
 <h4 id="on_jobs_complete"><a class="header" href="#on_jobs_complete"><code>on_jobs_complete</code></a></h4>
-<p>Executes when <strong>all</strong> specified jobs reach terminal states (completed, failed, or canceled).</p>
-<p><strong>When it fires</strong>: When the last specified job finishes execution.</p>
+<p>Executes when <strong>all</strong> specified jobs reach terminal states (completed, failed, canceled, or
+terminated).</p>
+<p><strong>When it fires</strong>: When the last specified job finishes execution. A job awaiting AI classification
+(<code>pending_failed</code>) is not finished yet, and a failed job that is retried goes back to ready, so the
+action waits for the retry. Deleting a specified job removes it from the action's <code>job_ids</code>; if
+every specified job is deleted, the action never fires. Canceling the workflow does not fire the
+action, and neither <code>on_jobs_ready</code> nor <code>on_jobs_complete</code> actions fire while it is canceled.</p>
 <p><strong>Typical use cases</strong>:</p>
 <ul>
 <li>Scheduling Slurm allocations</li>
@@ -412,8 +422,18 @@ selectively re-run-safe — re-run it with <code>torc recover</code> or a manual
 <li><strong>Atomic Claiming</strong>: Actions are claimed atomically by workers to prevent duplicate execution</li>
 <li><strong>Non-Persistent Actions</strong>: Execute once per workflow (first worker to claim executes)</li>
 <li><strong>Persistent Actions</strong>: Can be claimed and executed by multiple workers</li>
-<li><strong>Trigger Counting</strong>: Job-based triggers increment a counter as jobs transition; action becomes
-pending when count reaches threshold</li>
+<li><strong>Trigger Evaluation</strong>: Each job-based action stores how many of its gate jobs do not yet satisfy
+its trigger (and, for <code>on_jobs_ready</code>, how many are past blocked and not canceled). Database
+triggers on <code>job</code> adjust these numbers from each job's old and new status, or remove a deleted
+job from them, in the same transaction as the change, so they cannot drift: a retried job, a
+reset, or a <code>pending_failed</code> job is accounted for like any other status change, and polls only
+compare the numbers. A claim does not re-check the condition, so older clients can still suppress
+an action by claiming it before it fires. For a job-based action, <code>trigger_count</code> in the API is
+<code>required_triggers</code> minus the number of unsatisfied gate jobs (one more when none is unsatisfied
+but the action still cannot fire, so it never looks triggered): the count of satisfied gates,
+since the server sets <code>required_triggers</code> to the number of gate jobs. Event triggers
+(<code>on_workflow_start</code>, <code>on_workflow_complete</code>, <code>on_worker_*</code>) are armed once when the event
+happens.</li>
 <li><strong>Immediate Availability</strong>: Worker lifecycle actions are immediately available after workflow
 initialization</li>
 </ol>
@@ -468,7 +488,7 @@ action, and skips outcome reporting.</p>
 ├─→ on_workflow_start actions become pending
 ├─→ on_worker_start actions become pending (persistent)
 ├─→ on_worker_complete actions become pending (persistent)
-└─→ on_jobs_ready actions wait for job transitions
+└─→ on_jobs_ready actions become pending once all their jobs have reached ready
     ↓
 [Worker Claims and Executes Actions]
     ↓
@@ -495,9 +515,8 @@ action, and skips outcome reporting.</p>
 <p>Every reinitialize entry point — <code>torc workflows reinit</code>, <code>torc jobs reset-status --reinit</code>,
 <code>torc recover</code>, and the Slurm <code>regenerate</code>/<code>watch</code> paths — funnels through the single server routine
 <code>reset_actions_for_reinitialize</code>, which runs inside the <code>initialize_jobs</code> transaction. For each
-action it recomputes <code>trigger_count</code> from the current job states and then decides whether to
-<strong>re-arm</strong> the action (clear <code>executed</code>/<code>executed_by</code>/<code>state</code> so it can fire again on the new run)
-or <strong>keep</strong> its executed state (including <code>suppressed</code>).</p>
+action it decides whether to <strong>re-arm</strong> the action (clear <code>executed</code>/<code>executed_by</code>/<code>state</code> so it can
+fire again on the new run) or <strong>keep</strong> its executed state (including <code>suppressed</code>).</p>
 <p>The decision follows one rule, independent of <code>action_type</code>:</p>
 <blockquote>
 <p>Re-arm an action <strong>iff its triggering condition will genuinely re-occur in the new run.</strong></p>
@@ -509,8 +528,7 @@ side effect is the bug. This is why the decision is <strong>not</strong> specifi
 is "duplicate side effect," not "duplicate allocation."</p>
 <h4 id="re-arm-decision"><a class="header" href="#re-arm-decision">Re-arm decision</a></h4>
 <pre class="mermaid">flowchart TD
-    start([For each non-recovery action&lt;br/&gt;during reinitialize]) --&gt; recompute[Recompute trigger_count&lt;br/&gt;from current job states]
-    recompute --&gt; trig{Trigger type?}
+    start([For each non-recovery action&lt;br/&gt;during reinitialize]) --&gt; trig{Trigger type?}
 
     trig -- on_workflow_start --&gt; full{Full initialize?}
     full -- Yes --&gt; rearm
@@ -518,14 +536,12 @@ is "duplicate side effect," not "duplicate allocation."</p>
     trig -- &quot;on_workflow_complete&lt;br/&gt;on_worker_start / on_worker_complete&quot; --&gt; rearm
     trig -- &quot;on_jobs_ready /&lt;br/&gt;on_jobs_complete&quot; --&gt; reset{Did this initialize&lt;br/&gt;reset any gate job?&lt;br/&gt;touched it and left it&lt;br/&gt;Ready or Blocked}
 
-    reset -- &quot;No — gates untouched&lt;br/&gt;(complete, untouched Ready&lt;br/&gt;or Blocked, disabled)&quot; --&gt; keep
+    reset -- &quot;No — gates untouched&lt;br/&gt;(complete, untouched Ready&lt;br/&gt;or Blocked)&quot; --&gt; keep
     reset -- &quot;Yes — a gate will&lt;br/&gt;become ready again&quot; --&gt; rearm
 
     rearm[Re-arm:&lt;br/&gt;executed = 0, state = NULL&lt;br/&gt;action can fire again]
     keep[Keep:&lt;br/&gt;executed / state unchanged&lt;br/&gt;no duplicate side effect]
 
-    rearm --&gt; done([Write trigger_count])
-    keep --&gt; done
 
     style keep fill:#d4edda,stroke:#28a745,color:#155724
     style rearm fill:#fff3cd,stroke:#ffc107,color:#856404
@@ -539,9 +555,9 @@ was <code>Uninitialized</code> after the uninitialize step (reset directly, or a
 reset job) or its status changed (for example a <code>Ready</code> gate pushed back to <code>Blocked</code> because its
 upstream job was reset). Such a gate will become ready again in the new run. Gates the initialize
 did not touch keep the action as it is: a gate that is still complete, an untouched <code>Ready</code> gate
-(its allocation may still be queued), an untouched <code>Blocked</code> gate, or a disabled gate. A
-suppressed action is re-armed only when its own gates are reset. A full <code>torc workflows init</code>
-resets every job first, so every gate counts as reset there.</li>
+(its allocation may still be queued), or an untouched <code>Blocked</code> gate. A suppressed action is
+re-armed only when its own gates are reset. A full <code>torc workflows init</code> resets every job first,
+so every gate counts as reset there.</li>
 <li><strong><code>on_workflow_start</code> → keep on a partial reinitialize</strong> (<code>reinit</code>, <code>reset-status --reinit</code>,
 <code>recover</code>, <code>regenerate</code>, <code>watch</code>). A partial reinit is not a new start, so this stops it from
 re-running start-time setup or re-submitting the original node count. A full <code>torc workflows init</code>

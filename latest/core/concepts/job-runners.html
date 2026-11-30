@@ -398,8 +398,9 @@ narrower than "the workflow declares an action":</p>
 <li><strong>Triggered</strong> (<code>trigger_count &gt;= required_triggers</code>) and unexecuted: the action is ready to run
 now, so the runner stays alive to run it.</li>
 <li><strong>Untriggered</strong>: the action is gated on job completions that may be happening on other nodes. The
-runner honors it for only 60 seconds after its own last local job completion — the window in which
-the server's background unblock task may not yet have bumped the trigger count — and then exits.</li>
+runner honors it for only 120 seconds after its own last local job completion — the window in
+which the server's background unblock task may not yet have made its gate jobs ready — and then
+exits.</li>
 <li><strong>Already executed by this runner</strong>: ignored. Persistent actions keep <code>executed = 0</code> on the server
 so that every worker gets a turn, so the server flag alone cannot tell a runner it is done.</li>
 <li><strong>Missing an ID</strong>: ignored. The runner cannot claim such an action, so it cannot be a reason to
