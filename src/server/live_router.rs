@@ -1794,6 +1794,7 @@ pub async fn list_files(
         (status = 200, description = "Successful response", body = models::FileModel),
         (status = 403, description = "Forbidden", body = models::ErrorResponse),
         (status = 404, description = "Not found", body = models::ErrorResponse),
+        (status = 422, description = "Unprocessable content", body = models::ErrorResponse),
         (status = 500, description = "Internal server error", body = models::ErrorResponse)
     )
 )]
@@ -2675,6 +2676,7 @@ pub async fn create_job(
         (status = 200, description = "Successful response", body = models::DeleteCountResponse),
         (status = 403, description = "Forbidden", body = models::ErrorResponse),
         (status = 404, description = "Not found", body = models::ErrorResponse),
+        (status = 422, description = "Unprocessable content (a job is not uninitialized, or another job depends on it)", body = models::ErrorResponse),
         (status = 500, description = "Internal server error", body = models::ErrorResponse)
     )
 )]
@@ -2750,6 +2752,7 @@ pub async fn update_job(
         (status = 200, description = "Successful response", body = models::JobModel),
         (status = 403, description = "Forbidden", body = models::ErrorResponse),
         (status = 404, description = "Not found", body = models::ErrorResponse),
+        (status = 422, description = "Unprocessable content (a job is not uninitialized, or another job depends on it)", body = models::ErrorResponse),
         (status = 500, description = "Internal server error", body = models::ErrorResponse)
     )
 )]

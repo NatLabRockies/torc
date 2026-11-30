@@ -1,0 +1,23 @@
+name: External Links
+
+# lint.yml only warns when an external documentation link is unreachable, because that is usually
+# an outage or throttling. This run fails on any failure, so a site that stays down gets noticed.
+on:
+  schedule:
+    - cron: '0 12 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  links:
+    name: Check external documentation links
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Check external documentation links
+        run: python3 .github/scripts/check-doc-links.py --external --strict

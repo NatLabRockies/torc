@@ -1114,7 +1114,11 @@ Update an existing job
 
 ## `torc jobs delete`
 
-Delete one or more jobs
+Delete one or more uninitialized jobs that no other job depends on
+
+A job can be deleted only while it is uninitialized, and only if no other job depends on it
+(explicitly, or by reading a file or user_data it produces). Reset an initialized job with
+`torc jobs reset-status` first, and delete dependent jobs before the jobs they depend on.
 
 **Usage:** `torc jobs delete [IDS]...`
 
@@ -1124,7 +1128,7 @@ Delete one or more jobs
 
 ## `torc jobs delete-all`
 
-Delete all jobs for a workflow
+Delete all jobs for a workflow (all must be uninitialized)
 
 **Usage:** `torc jobs delete-all [WORKFLOW_ID]`
 

@@ -361,6 +361,48 @@ pub(crate) async fn job_refs_outside_workflow(
     )))
 }
 
+/// Each file has at most one producing job. Returns a 422 message if a job lists an output
+/// that another job in `jobs` or an existing job already produces.
+pub(crate) async fn output_files_with_producer(
+    conn: &mut sqlx::SqliteConnection,
+    jobs: &[&models::JobModel],
+) -> Result<Option<String>, ApiError> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut shared = std::collections::BTreeSet::new();
+    for job in jobs {
+        let ids: std::collections::BTreeSet<i64> =
+            job.output_file_ids.iter().flatten().copied().collect();
+        for id in ids {
+            if !seen.insert(id) {
+                shared.insert(id);
+            }
+        }
+    }
+    if !seen.is_empty() {
+        let ids_json = serde_json::to_string(&seen)
+            .map_err(|e| ApiError(format!("Failed to serialize output_file_ids: {}", e)))?;
+        let produced: Vec<i64> = sqlx::query_scalar(
+            "SELECT j.value FROM json_each(?1) j \
+             WHERE EXISTS (SELECT 1 FROM job_output_file o WHERE o.file_id = j.value)",
+        )
+        .bind(ids_json)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| database_error_with_msg(e, "Failed to validate output_file_ids"))?;
+        shared.extend(produced);
+    }
+    if shared.is_empty() {
+        return Ok(None);
+    }
+    let shown: Vec<String> = shared.iter().take(20).map(i64::to_string).collect();
+    Ok(Some(format!(
+        "A file can be an output of only one job; already produced by another job: \
+         file_id [{}]{}",
+        shown.join(", "),
+        if shared.len() > 20 { ", ..." } else { "" }
+    )))
+}
+
 /// Trait defining job-related API operations
 #[async_trait]
 pub trait JobsApi<C> {
@@ -1753,10 +1795,14 @@ where
         job.env = Self::merge_env(workflow_env.as_ref(), job.env.as_ref());
         let job_env = crate::tx_try!(tx, serialize_env_map(job.env.clone(), "job env"));
 
-        if let Some(msg) = crate::tx_try!(
+        let problem = match crate::tx_try!(
             tx,
             job_refs_outside_workflow(&mut tx, job.workflow_id, &[&job]).await
         ) {
+            Some(msg) => Some(msg),
+            None => crate::tx_try!(tx, output_files_with_producer(&mut tx, &[&job]).await),
+        };
+        if let Some(msg) = problem {
             let _ = tx.rollback().await;
             return Ok(CreateJobResponse::UnprocessableContentErrorResponse(
                 message_error_response(msg),
@@ -2053,7 +2099,11 @@ where
             ));
         }
         let job_refs: Vec<&models::JobModel> = prepared.iter().map(|p| &p.job).collect();
-        let refs_check = job_refs_outside_workflow(&mut transaction, workflow_id, &job_refs).await;
+        let refs_check =
+            match job_refs_outside_workflow(&mut transaction, workflow_id, &job_refs).await {
+                Ok(None) => output_files_with_producer(&mut transaction, &job_refs).await,
+                other => other,
+            };
         match refs_check {
             Ok(None) => {}
             Ok(Some(msg)) => {
@@ -2260,15 +2310,39 @@ where
             context.get().0.clone()
         );
 
-        let result = match sqlx::query!("DELETE FROM job WHERE workflow_id = $1", workflow_id)
-            .execute(self.context.pool.as_ref())
+        let mut tx = begin_immediate(&self.context.pool)
             .await
-        {
-            Ok(result) => result,
-            Err(e) => {
-                return Err(database_error_with_msg(e, "Failed to delete jobs"));
-            }
-        };
+            .map_err(|e| database_lock_aware_error(e, "Failed to begin transaction"))?;
+        // Every job goes at once, so dependents are not a concern; only status is.
+        let initialized: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM job WHERE workflow_id = ? AND status != ?")
+                .bind(workflow_id)
+                .bind(JobStatus::Uninitialized.to_int())
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|e| database_error_with_msg(e, "Failed to check job statuses"))?;
+        if initialized > 0 {
+            return Ok(DeleteJobsResponse::UnprocessableContentErrorResponse(
+                message_error_response(format!(
+                    "Cannot delete the jobs of workflow {workflow_id}: {initialized} job(s) are \
+                     not uninitialized. Only uninitialized jobs can be deleted; reset the \
+                     workflow's status first."
+                )),
+            ));
+        }
+        crate::server::api::workflow_actions::prune_deleted_gates(
+            &mut tx,
+            "SELECT id FROM job WHERE workflow_id = ?1",
+            workflow_id,
+        )
+        .await?;
+        let result = sqlx::query!("DELETE FROM job WHERE workflow_id = $1", workflow_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| database_error_with_msg(e, "Failed to delete jobs"))?;
+        tx.commit()
+            .await
+            .map_err(|e| database_error_with_msg(e, "Failed to commit transaction"))?;
 
         let deleted_count = result.rows_affected() as i64;
 
@@ -2772,15 +2846,14 @@ where
             ));
         }
 
-        // Restriction 2: Updating job status is not allowed, except to Disabled
+        // Restriction 2: Updating job status is not allowed
         if let Some(new_status) = &body.status
             && let Some(ref existing_status) = existing_job.status
             && *new_status != *existing_status
-            && *new_status != models::JobStatus::Disabled
         {
             return Ok(UpdateJobResponse::UnprocessableContentErrorResponse(
                 message_error_response(
-                    "Cannot update job status - this field is immutable after job creation (except to Disabled)",
+                    "Cannot update job status - this field is immutable after job creation",
                 ),
             ));
         }
@@ -3384,10 +3457,55 @@ where
             }
         };
 
-        match sqlx::query!(r#"DELETE FROM job WHERE id = $1"#, id)
-            .execute(self.context.pool.as_ref())
+        let mut tx = begin_immediate(&self.context.pool)
             .await
-        {
+            .map_err(|e| database_lock_aware_error(e, "Failed to begin transaction"))?;
+        // A job can be deleted only while uninitialized (nothing has claimed, run, or recorded
+        // results for it) and only if no other job waits on it: explicitly, or implicitly by
+        // reading a file or user_data record it produces (those become job_depends_on rows only
+        // at initialization).
+        let (status, dependents): (i32, i64) = sqlx::query_as(
+            "SELECT j.status, (SELECT COUNT(*) FROM job d WHERE d.id != j.id AND (
+                 d.id IN (SELECT job_id FROM job_depends_on WHERE depends_on_job_id = j.id)
+                 OR d.id IN (SELECT i.job_id FROM job_output_file o
+                             JOIN job_input_file i ON i.file_id = o.file_id
+                             WHERE o.job_id = j.id)
+                 OR d.id IN (SELECT i.job_id FROM job_output_user_data o
+                             JOIN job_input_user_data i ON i.user_data_id = o.user_data_id
+                             WHERE o.job_id = j.id)))
+             FROM job j WHERE j.id = ?",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| database_error_with_msg(e, "Failed to check whether job can be deleted"))?;
+        let reason = if status != JobStatus::Uninitialized.to_int() {
+            Some(format!(
+                "its status is {}. Only uninitialized jobs can be deleted; reset its status first",
+                parse_job_status(status, id)?
+            ))
+        } else if dependents > 0 {
+            Some(format!(
+                "{dependents} other job(s) depend on it. Delete those first"
+            ))
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            return Ok(DeleteJobResponse::UnprocessableContentErrorResponse(
+                message_error_response(format!("Cannot delete job {id}: {reason}.")),
+            ));
+        }
+        crate::server::api::workflow_actions::prune_deleted_gates(&mut tx, "SELECT ?1", id).await?;
+        let result = sqlx::query!(r#"DELETE FROM job WHERE id = $1"#, id)
+            .execute(&mut *tx)
+            .await;
+        if result.as_ref().is_ok_and(|r| r.rows_affected() == 1) {
+            tx.commit()
+                .await
+                .map_err(|e| database_error_with_msg(e, "Failed to commit transaction"))?;
+        }
+        match result {
             Ok(res) => {
                 if res.rows_affected() > 1 {
                     return Err(database_error_with_msg(

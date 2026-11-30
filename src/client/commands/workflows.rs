@@ -4373,6 +4373,20 @@ fn handle_import(
             new_action.job_ids = Some(mappings.remap_job_ids(job_ids));
         }
 
+        // A job-gated action whose gate jobs were all deleted can never fire, and the server
+        // rejects an empty gate list, so leave it out.
+        if matches!(
+            new_action.trigger_type.as_str(),
+            "on_jobs_ready" | "on_jobs_complete"
+        ) && new_action.job_ids.as_ref().is_none_or(|ids| ids.is_empty())
+        {
+            eprintln!(
+                "Warning: skipping {} action {:?}: none of its gate jobs exist",
+                new_action.trigger_type, action.id
+            );
+            continue;
+        }
+
         if let Err(e) =
             apis::workflow_actions_api::create_workflow_action(config, new_workflow_id, new_action)
         {

@@ -1033,13 +1033,28 @@ fn main() {
                                 );
                             } else {
                                 eprintln!(
-                                    "No slurm schedule_nodes actions were due. The workflow may \
-                                     already be running or complete, or it has no on_workflow_start \
-                                     / on_jobs_ready action to bootstrap the first allocation."
+                                    "No Slurm schedule_nodes action is due, so there was nothing \
+                                     to submit. submit only fires actions that have not run yet. \
+                                     Likely causes:"
+                                );
+                                eprintln!("  - The workflow is already running or is complete.");
+                                eprintln!(
+                                    "  - An allocation ended or was canceled while its jobs were \
+                                     still ready. Its action already ran and is not fired again."
+                                );
+                                eprintln!(
+                                    "  - Jobs were reset and reinitialized, but their allocation \
+                                     comes from an on_workflow_start action, which a \
+                                     reinitialize does not fire again."
                                 );
                                 eprintln!();
-                                eprintln!("Check status with:");
-                                eprintln!("  torc workflows status {}", workflow_id);
+                                eprintln!(
+                                    "To request allocations for the jobs that are ready now:"
+                                );
+                                eprintln!("  torc slurm schedule-nodes {}", workflow_id);
+                                eprintln!("To see job and action state:");
+                                eprintln!("  torc status {}", workflow_id);
+                                eprintln!("  torc workflows list-actions {}", workflow_id);
                             }
                             std::process::exit(1);
                         }

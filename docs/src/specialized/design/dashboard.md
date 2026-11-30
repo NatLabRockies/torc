@@ -11,7 +11,8 @@ features. This page covers the server (`src/bin/torc-dash.rs`). The browser UI i
 Users need a visual way to create, run, monitor, and debug workflows, often on HPC login nodes they
 reach only over SSH. The design goals:
 
-- **One binary, no runtime dependencies.** The UI is embedded; Node.js is needed only to change it.
+- **One binary, no runtime dependencies.** The UI is rendered by torc-dash itself; there is no
+  JavaScript build step.
 - **Same behavior as the CLI.** Operations that the CLI already implements (create, run, submit,
   recover, ...) must not be reimplemented with subtly different semantics.
 - **Safe on shared machines.** A login node has many users; the dashboard must be reachable only by
@@ -22,8 +23,8 @@ reach only over SSH. The design goals:
 
 ```mermaid
 flowchart LR
-    Browser["Browser / Torc Desktop<br/>(Svelte UI)"] <-->|HTTP + SSE| Dash["torc-dash"]
-    Dash <-->|"proxy /torc-service/*"| Server["torc-server"]
+    Browser["Browser / Torc Desktop<br/>(Datastar)"] <-->|HTTP + SSE| Dash["torc-dash"]
+    Dash <-->|REST| Server["torc-server"]
     Dash -->|subprocess| CLI["torc CLI"]
     Dash <-->|"MCP over stdio"| MCP["torc-mcp-server"]
     Dash <-->|HTTPS| LLM["LLM provider<br/>(Anthropic, gateway, OpenAI, Ollama)"]
@@ -31,15 +32,15 @@ flowchart LR
     MCP --> Server
 ```
 
-torc-dash has five jobs:
+torc-dash has four jobs:
 
-1. **Serve the UI**: the built Svelte app, embedded with `rust_embed` from `torc-dash/static/`.
-2. **Proxy the REST API**: `/torc-service/*` is forwarded to torc-server unchanged, so the UI uses
-   the OpenAPI-typed client directly.
-3. **Run CLI commands**: `/api/cli/*` endpoints run `torc` as a subprocess for anything that
+1. **Serve the UI**: HTML rendered on the server (`src/bin/torc-dash/ui/`, `/ui/*` routes), with
+   Datastar and styles embedded with `rust_embed` from `torc-dash/static/`. The views read
+   torc-server's REST API from Rust; the browser never talks to torc-server.
+2. **Run CLI commands**: `/api/cli/*` endpoints run `torc` as a subprocess for anything that
    involves files, multi-step logic, or long-running execution.
-4. **Manage a private torc-server** in standalone mode.
-5. **Host the AI chat**: an LLM tool loop over the MCP server's tools, plus spec-editing tools.
+3. **Manage a private torc-server** in standalone mode.
+4. **Host the AI chat**: an LLM tool loop over the MCP server's tools, plus spec-editing tools.
 
 ## Startup and configuration
 
@@ -63,27 +64,57 @@ Settings merge from, highest priority first: command-line flags, environment var
 
 Routes are grouped by what backs them. The full list is the `Router::new()` block in `main`.
 
-| Group      | Routes                                                     | Backed by                   |
-| ---------- | ---------------------------------------------------------- | --------------------------- |
-| UI         | `/`, `/static/*`                                           | embedded assets             |
-| REST proxy | `/torc-service/*` (all methods)                            | torc-server                 |
-| Lifecycle  | `/api/cli/*`: create, validate, run, submit, cancel, ...   | `torc` subprocess           |
-| Streaming  | `GET /api/cli/run-stream`                                  | `torc run` / `watch` as SSE |
-| Files      | `/api/cli/*`: read-file, write-file, export, import, plots | filesystem, `torc`          |
-| Slurm      | `/api/cli/*`: slurm-parse-logs, slurm-sacct, hpc-profiles  | `torc`                      |
-| Spec       | `GET /api/workflow-schema`                                 | JSON Schema from Rust types |
-| Server     | `/api/server/{start,stop,status}`                          | managed torc-server         |
-| AI chat    | `/api/chat`, `/api/chat/status`, `/api/chat/configure`     | LLM provider + MCP          |
-| Info       | `/api/version`, `/api/user`                                | torc-dash itself            |
+| Group     | Routes                                                     | Backed by                   |
+| --------- | ---------------------------------------------------------- | --------------------------- |
+| UI        | `/`, `/static/*`, `/ui/*`                                  | server-rendered views       |
+| Lifecycle | `/api/cli/*`: create, validate, run, submit, cancel, ...   | `torc` subprocess           |
+| Streaming | `GET /api/cli/run-stream`                                  | `torc run` / `watch` as SSE |
+| Files     | `/api/cli/*`: read-file, write-file, export, import, plots | filesystem, `torc`          |
+| Slurm     | `/api/cli/*`: slurm-parse-logs, slurm-sacct, hpc-profiles  | `torc`                      |
+| Spec      | `GET /api/workflow-schema`                                 | JSON Schema from Rust types |
+| Server    | `/api/server/{start,stop,status}`                          | managed torc-server         |
+| AI chat   | `/api/chat`, `/api/chat/status`, `/api/chat/configure`     | LLM provider + MCP          |
+| Info      | `/api/version`, `/api/user`                                | torc-dash itself            |
 
-### REST proxy and authentication
+### Host routes and `--agent-url`
 
-The proxy forwards method, headers (except `Host`), and body to `<api_url>/<path>`. If torc-server
-requires a login, torc-dash reads `TORC_PASSWORD` (and `TORC_USERNAME`, defaulting to `USER`) at
-startup, exactly as the CLI does, and adds HTTP basic auth to proxied requests that don't already
-carry an `Authorization` header. The credentials are added only on requests to torc-server, never to
-other hosts that share the same HTTP client (such as the LLM provider). CLI subprocesses inherit the
-same environment variables, so they authenticate the same way.
+Everything under `/api/cli/`, `/api/download/`, and `/api/chat` is a **host route**: it needs the
+machine that has the `torc` CLI, the job files, Slurm, and the MCP server. The UI modules never call
+those handlers directly. They go through `ui::kit::host`, which sends a request to the host routes'
+router in-process.
+
+That router has one middleware, `forward_to_agent`. Without `--agent-url` it runs the handler. With
+it, it sends the request to the same path on another torc-dash (the agent, normally on a login node
+behind an SSH forward) and streams the reply back, so `run-stream` and chat keep working as event
+streams. Requests the browser makes to these routes directly (downloads) take the same path. An
+unreachable agent answers `502` with an error the UI shows.
+
+This splits torc-dash along the line that matters for latency: rendering and torc-server reads,
+which are most interactions, run next to the user, while only the operations tied to the login node
+cross the SSH tunnel. Because local and forwarded calls use the same routes, single-process mode
+exercises the same code paths that split mode depends on.
+
+Details:
+
+- **Same server.** The agent runs `torc` against its own `--api-url`. `/api/version` compares both
+  URLs and both versions and reports a difference, which the UI shows as a warning.
+- **User name.** The torc commands run as the agent's user, so at startup torc-dash asks the agent's
+  `/api/user` and uses that name for workflow filters and the server login, unless `TORC_USERNAME`
+  is set.
+- **Not forwarded.** `/api/version`, `/api/user`, `/api/workflow-schema`, and the managed-server
+  routes describe this process. The spec editor's live validation also runs here, so checks that
+  read files next to the spec (such as `parameters_file`) see this computer's files; `torc create`
+  on the agent is authoritative.
+- **Same-origin checks** for chat happen in the UI route, before the request loses the browser's
+  headers.
+
+### torc-server authentication
+
+If torc-server requires a login, torc-dash reads `TORC_PASSWORD` (and `TORC_USERNAME`, defaulting to
+`USER`) at startup, exactly as the CLI does, and adds HTTP basic auth to its requests to
+torc-server. The credentials are added only on requests to torc-server, never to other hosts that
+share the same HTTP client (such as the LLM provider). CLI subprocesses inherit the same environment
+variables, so they authenticate the same way.
 
 ### CLI delegation
 
@@ -118,8 +149,8 @@ The UI says so and offers **Cancel workflow** instead.
 
 `GET /api/workflow-schema` returns `workflow_spec_schema()`: a JSON Schema (draft 2020-12) generated
 with `schemars` from `WorkflowSpec` and the types it contains, with doc comments as descriptions.
-`torc workflows schema` prints the same document. Serving it from torc-dash keeps the editor's
-completion and lint in step with the torc version actually installed. See
+`torc workflows schema` prints the same document, for editors and other tools; the dashboard's own
+spec editor checks specs with the spec parser itself. See
 [Adding workflow spec fields](../../contributing.md#adding-workflow-spec-fields).
 
 ## AI chat
@@ -171,27 +202,27 @@ sequenceDiagram
   port.
 - **What a connection can do.** Everything the owning user can: run `torc`, read and write files
   (`read-file`, `write-file`, export/import), and use their torc-server credentials.
-- **Dashboard token.** On TCP, `/api/*` and `/torc-service/*` require a secret, from
-  `TORC_DASH_TOKEN` or generated per run and printed in the startup URL (`/?token=…`). The UI reads
-  it from the URL once, keeps it in `localStorage` (per origin, so dashboards on other ports never
-  see it; cookies would be sent to every port on `localhost`), and sends it as `X-Torc-Dash-Token`.
-  `EventSource` cannot set headers, so streams pass `?token=`, which the middleware strips before
-  the proxy forwards a request. Static UI routes are open so the page can load and report a missing
-  token. Torc Desktop's local mode passes a fresh token by environment (never on the command line,
-  where `ps` would show it). Sockets skip the check; `--no-token` disables it for deployments behind
-  an authenticating proxy.
+- **Dashboard token.** On TCP, `/ui/*` and `/api/*` require a secret, from `TORC_DASH_TOKEN` or
+  generated per run and printed in the startup URL (`/?token=…`). `shell.js` reads it from the URL
+  once, keeps it in `localStorage` (per origin, so dashboards on other ports never see it; cookies
+  would be sent to every port on `localhost`), and adds it as `X-Torc-Dash-Token` to every request
+  Datastar makes. Downloads are navigations, which cannot set headers, so they pass `?token=`, which
+  the middleware strips before the handler runs. The shell page (`/`) and static assets are open so
+  the page can load and report a missing token; they contain no user data. Torc Desktop's local mode
+  passes a fresh token by environment (never on the command line, where `ps` would show it). Sockets
+  skip the check; `--no-token` disables it for deployments behind an authenticating proxy.
 - **Cross-site requests.** A middleware (`guard_requests`) checks every request before routing:
   - **Host allowlist.** The `Host` header must name `localhost`, `127.0.0.1`, `[::1]`, the `--host`
     bind address when it is a specific name, or an entry in `--allowed-hosts`
     (`[dash]
     allowed_hosts`; `*` disables the check). A DNS-rebinding page reaches the dashboard
     under its own hostname, which the browser treats as same-origin; this check refuses it.
-  - **Fetch metadata.** On `/api/*` and `/torc-service/*`, requests whose `Sec-Fetch-Site` header
-    says they come from another site (`cross-site` or `same-site`, such as another port on
-    `localhost`) are refused. This covers requests a page can make without a CORS preflight, such as
-    `<img src=".../api/cli/run-stream?mode=run">`. UI routes are exempt because opening the
-    dashboard is a navigation, which Torc Desktop makes from its own `tauri://` page. Clients that
-    don't send the header (curl, scripts, Torc Desktop's readiness probe) are unaffected.
+  - **Fetch metadata.** On `/ui/*` and `/api/*`, requests whose `Sec-Fetch-Site` header says they
+    come from another site (`cross-site` or `same-site`, such as another port on `localhost`) are
+    refused. This covers requests a page can make without a CORS preflight, such as
+    `<img src=".../api/cli/run-stream?mode=run">`. The shell page (`/`) is exempt because opening
+    the dashboard is a navigation, which Torc Desktop makes from its own `tauri://` page. Clients
+    that don't send the header (curl, scripts, Torc Desktop's readiness probe) are unaffected.
   - The JSON endpoints additionally require `Content-Type: application/json`, which forces a CORS
     preflight from other origins that torc-dash never approves, and the chat endpoints compare
     `Origin` with `Host`. These cover older browsers that don't send fetch metadata.

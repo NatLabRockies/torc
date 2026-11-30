@@ -53,6 +53,17 @@ forwards it to the app. Nothing listens on a network port on the login node.
 - **Working directory** (optional): where workflows run and write output, such as `/scratch/$USER`.
   Shell syntax (`~`, `$VARS`) works. Default: your home directory.
 
+- **Dashboard**: where the dashboard itself runs.
+  - **Run the dashboard on the login node** (default): everything runs there and the app shows it
+    through the SSH session. Works whenever SSH does.
+  - **Run the dashboard on this computer**: the bundled `torc-dash` runs here and talks to
+    torc-server directly, which makes browsing workflows and jobs more responsive. Torc commands,
+    job files and logs, and AI chat still run on the login node. This needs a shared torc-server URL
+    that this computer can reach (not a private server, and not `localhost`), the same torc version
+    on the login node as the app, and the server login on this computer as well (see
+    [Torc server](#torc-server)). If this computer cannot reach the server, the app says so; use the
+    login node option instead.
+
 The remote command runs under `bash -l`, so your login profile (`~/.bash_profile`) is read.
 `torc-dash` must be installed on the login node; see
 [Installation](../../getting-started/installation.md).
@@ -72,10 +83,19 @@ In both modes, **Torc server** chooses which server the dashboard talks to:
   database is `~/torc-desktop.db` on the login node, or in the app's data folder locally
   (`~/Library/Application Support/com.github.natlabrockies.torc-desktop/torc.db` on macOS).
 
-If the shared server requires a login, set `TORC_PASSWORD` (and `TORC_USERNAME` if it differs from
-`USER`) where torc-dash runs: in `~/.bash_profile` on the login node, or in your login-shell profile
-locally (`~/.zprofile` for zsh; `~/.zshrc` is not read). See
+If the shared server requires a login, the recommended way is to set `TORC_PASSWORD` (and
+`TORC_USERNAME` if it differs from `USER`) where torc-dash runs: in `~/.bash_profile` on the login
+node, or in your login-shell profile locally (`~/.zprofile` for zsh; `~/.zshrc` is not read). The
+`torc` commands you run in a terminal then use the same login. See
 [Set Up Authentication](../how-to/set-up-authentication.md).
+
+When the dashboard runs on this computer for a remote login node, both sides need the login: set it
+in both profiles, or enter it in **Server login**, which applies to both.
+
+Alternatively, open **Server login** under the shared server URL and enter a user name, a password,
+or both. They override the profile's `TORC_USERNAME` and `TORC_PASSWORD` for the dashboard and the
+commands it runs, for that session only. The user name is saved with the connection; the password is
+never saved, so you enter it each time you connect.
 
 The app remembers the form between launches.
 

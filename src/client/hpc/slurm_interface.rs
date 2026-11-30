@@ -113,6 +113,18 @@ impl SlurmInterface {
     }
 }
 
+/// Single-quote `s` for the shell (and for `#SBATCH` lines, which sbatch parses with the same
+/// quoting rules) unless it only has characters that need no quoting. Plain paths stay as they
+/// are, so a leading `~` still expands.
+fn shell_quote_if_needed(s: &str) -> String {
+    let safe = |c: char| c.is_ascii_alphanumeric() || "/._-~+:=@%,".contains(c);
+    if !s.is_empty() && s.chars().all(safe) {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
 impl HpcInterface for SlurmInterface {
     fn cancel_job(&self, job_id: &str) -> Result<i32> {
         let scancel = Self::get_scancel_exec();
@@ -243,6 +255,9 @@ impl HpcInterface for SlurmInterface {
         claim_backoff_max_secs: Option<f64>,
         monitor_idle_nodes: bool,
     ) -> Result<()> {
+        // The output path can be absolute (a runner scheduling a later stage passes the
+        // workflow's submission directory), so it may contain spaces.
+        let output_path = &shell_quote_if_needed(output_path);
         let mut script = format!(
             "#!/bin/bash\n\
              #SBATCH --account={}\n\

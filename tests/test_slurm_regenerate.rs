@@ -1045,6 +1045,27 @@ fn test_apply_plan_skips_non_pending_job(start_server: &ServerProcess) {
     }
 }
 
+/// `pending` agrees with the stored action: ready gates do not fire while the workflow is canceled.
+#[rstest]
+fn test_apply_plan_canceled_workflow_not_pending(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let (workflow_id, jobs, _, _) = create_plan_workflow(config, "apply_plan_canceled");
+    let request = plan(workflow_id, &[&[jobs[0]]]);
+    let dry_run = apis::slurm_schedulers_api::apply_scheduler_plan(
+        config,
+        workflow_id,
+        request.clone(),
+        Some(true),
+    )
+    .expect("dry run failed");
+    assert!(dry_run.actions[0].pending);
+    apis::workflows_api::cancel_workflow(config, workflow_id).expect("cancel workflow");
+    let response =
+        apis::slurm_schedulers_api::apply_scheduler_plan(config, workflow_id, request, None)
+            .expect("apply_scheduler_plan failed");
+    assert!(!response.actions[0].pending);
+}
+
 #[rstest]
 fn test_apply_plan_rejects_job_in_two_schedulers(start_server: &ServerProcess) {
     let config = &start_server.config;

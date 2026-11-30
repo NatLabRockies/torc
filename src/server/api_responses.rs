@@ -46,6 +46,8 @@ pub enum CreateFileResponse {
     ForbiddenErrorResponse(models::ErrorResponse),
     /// Not found error response
     NotFoundErrorResponse(models::ErrorResponse),
+    /// Unprocessable content error response
+    UnprocessableContentErrorResponse(models::ErrorResponse),
     /// Default error response
     DefaultErrorResponse(models::ErrorResponse),
 }
@@ -542,6 +544,8 @@ pub enum DeleteFilesResponse {
 pub enum DeleteJobsResponse {
     /// Successful response
     SuccessfulResponse(serde_json::Value),
+    /// A job is not uninitialized, or another job depends on it
+    UnprocessableContentErrorResponse(models::ErrorResponse),
     /// Forbidden - user does not have access
     ForbiddenErrorResponse(models::ErrorResponse),
     /// Not found error response
@@ -1457,6 +1461,8 @@ pub enum DeleteFileResponse {
 pub enum DeleteJobResponse {
     /// Successful response
     SuccessfulResponse(models::JobModel),
+    /// A job is not uninitialized, or another job depends on it
+    UnprocessableContentErrorResponse(models::ErrorResponse),
     /// Forbidden - user does not have access
     ForbiddenErrorResponse(models::ErrorResponse),
     /// Not found error response

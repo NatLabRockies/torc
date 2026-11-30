@@ -715,10 +715,11 @@ struct CompletedJobRecord {
 /// the reporting node is inactive (for example failed through `POST /compute_nodes/{id}/fail`).
 /// This stops a late completion after a retry, after a restart on another node, and after a
 /// reset of a job whose node was failed. It does not stop a late completion after a reset while
-/// the node is still active and `run_id` is unchanged. Status value 4 = running.
+/// the node is still active and `run_id` is unchanged. Binds: job id, attempt id, node id, running
+/// status, node id.
 const JOB_OWNERSHIP_CLEAR_SQL: &str = "UPDATE job SET start_time = NULL, compute_node_id = NULL \
      WHERE id = ? AND attempt_id = ? AND (compute_node_id IS NULL OR compute_node_id = ?) \
-     AND NOT (status != 4 \
+     AND NOT (status != ? \
      AND EXISTS (SELECT 1 FROM compute_node WHERE id = ? AND is_active = 0))";
 
 fn job_ownership_outcome(
@@ -1483,6 +1484,14 @@ where
             );
         }
 
+        if status == models::JobStatus::Disabled {
+            return Ok(
+                ManageStatusChangeResponse::UnprocessableContentErrorResponse(
+                    message_error_response("Job status 'disabled' is deprecated and cannot be set"),
+                ),
+            );
+        }
+
         // Completion statuses go through complete_job, which records the result. The one
         // exception is resolving a PendingFailed job to Failed (its result already exists),
         // when AI classification decides the failure is permanent.
@@ -1505,8 +1514,9 @@ where
             }
             job.status = Some(status);
             self.manage_job_status_change(&job, run_id).await?;
-            // The original complete_job already counted this job for on_jobs_complete, so
-            // only broadcast the new status and check whether the workflow is now complete.
+            // The status change above updates the job's on_jobs_complete gate counts (SQL
+            // trigger on job.status: pending_failed is unsatisfied, failed is satisfied), so only
+            // broadcast the new status and check whether the workflow is now complete.
             self.event_broadcaster.broadcast(BroadcastEvent {
                 workflow_id: job.workflow_id,
                 timestamp: chrono::Utc::now().timestamp_millis(),
@@ -1921,6 +1931,66 @@ where
         Ok(deactivated)
     }
 
+    /// Write one output file's `st_mtime`, `size`, and `sha256` for an accepted completion.
+    /// Returns the file ID if written. A file that is not an output of the job in its
+    /// workflow is skipped with a warning and never costs the completion. A size without a
+    /// hash (or the reverse) is ignored with a warning and the mtime is still written. Without
+    /// a size and hash, a stored pair is cleared when the mtime changes (see
+    /// `file_stat_set_sql`).
+    async fn apply_output_file_stat_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        workflow_id: i64,
+        job_id: i64,
+        file: &models::OutputFileStat,
+    ) -> Result<Option<i64>, sqlx::Error> {
+        // A bad size/hash pair is dropped, but the mtime is still written.
+        let (size, sha256) = match crate::server::api::files::validate_size_sha256(
+            Some(file.file_id),
+            "",
+            Some(file.st_mtime),
+            file.size,
+            file.sha256.as_deref(),
+            false,
+        ) {
+            Ok(()) => (file.size, file.sha256.as_deref()),
+            Err(msg) => {
+                log::warn!(
+                    "Ignoring output file size and sha256 workflow_id={} job_id={}: {}",
+                    workflow_id,
+                    job_id,
+                    msg
+                );
+                (None, None)
+            }
+        };
+        let sql = format!(
+            "UPDATE file SET {} WHERE id = ?4 AND workflow_id = ?5 \
+             AND EXISTS (SELECT 1 FROM job_output_file WHERE job_id = ?6 AND file_id = file.id)",
+            crate::server::api::files::file_stat_set_sql("0")
+        );
+        let updated = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(file.st_mtime)
+            .bind(size)
+            .bind(sha256)
+            .bind(file.file_id)
+            .bind(workflow_id)
+            .bind(job_id)
+            .execute(&mut **tx)
+            .await?;
+        if updated.rows_affected() == 0 {
+            log::warn!(
+                "Skipping st_mtime for file_id={}: not an output file of the job \
+                 workflow_id={} job_id={}",
+                file.file_id,
+                workflow_id,
+                job_id
+            );
+            return Ok(None);
+        }
+        Ok(Some(file.file_id))
+    }
+
     async fn apply_job_completion_state_tx(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
@@ -2038,6 +2108,7 @@ where
                 .bind(id)
                 .bind(result.attempt_id.unwrap_or(1))
                 .bind(result.compute_node_id)
+                .bind(models::JobStatus::Running.to_int())
                 .bind(result.compute_node_id)
                 .execute(&mut **tx)
                 .await,
@@ -2176,35 +2247,39 @@ where
         // Invalid metadata is skipped, never written, and never costs the completion: a
         // file_id must be an output of this job in its workflow (enforced by the WHERE
         // clause), and the stats must identify this job, run, and attempt.
+        let mut accepted_output_ids = Vec::new();
         for file in output_files.iter().flatten() {
-            let updated = sqlx::query!(
-                r#"
-                UPDATE file SET st_mtime = ?
-                WHERE id = ? AND workflow_id = ?
-                  AND EXISTS (SELECT 1 FROM job_output_file WHERE job_id = ? AND file_id = file.id)
-                "#,
-                file.st_mtime,
-                file.file_id,
+            if let Some(file_id) = self
+                .apply_output_file_stat_tx(tx, job_workflow_id, id, file)
+                .await
+                .map_err(|e| {
+                    CompletionMutationError::Transport(database_lock_aware_error(
+                        e,
+                        "Failed to update output file stats",
+                    ))
+                })?
+            {
+                accepted_output_ids.push(file_id);
+            }
+        }
+        // Provenance describes successful jobs only.
+        if status == models::JobStatus::Completed {
+            crate::server::api::ro_crate::create_output_entities_tx(
+                tx,
                 job_workflow_id,
-                id
+                run_id,
+                id,
+                &job_name,
+                attempt_id,
+                &accepted_output_ids,
             )
-            .execute(&mut **tx)
             .await
             .map_err(|e| {
                 CompletionMutationError::Transport(database_lock_aware_error(
                     e,
-                    "Failed to update output file st_mtime",
+                    "Failed to create RO-Crate output entities",
                 ))
             })?;
-            if updated.rows_affected() == 0 {
-                log::warn!(
-                    "Skipping st_mtime for file_id={}: not an output file of the job \
-                     workflow_id={} job_id={}",
-                    file.file_id,
-                    job_workflow_id,
-                    id
-                );
-            }
         }
         let slurm_stats = slurm_stats.filter(|stats| {
             let valid = stats.workflow_id == job_workflow_id
@@ -2315,7 +2390,6 @@ where
         }
         self.signal_job_completion();
 
-        let mut completed_job_ids = Vec::with_capacity(completions.len());
         for completion in completions {
             let event_type = format!("job_{}", completion.status.to_string().to_lowercase());
             let severity = match completion.status {
@@ -2345,23 +2419,6 @@ where
             debug!(
                 "complete_job: successfully completed job_id={} with status={}, result_id={}",
                 completion.job_id, completion.status, completion.result_id
-            );
-            completed_job_ids.push(completion.job_id);
-        }
-
-        if let Err(e) = self
-            .workflow_actions_api
-            .check_and_trigger_actions(
-                workflow_id,
-                "on_jobs_complete",
-                Some(completed_job_ids.clone()),
-                None,
-            )
-            .await
-        {
-            error!(
-                "Failed to check_and_trigger_actions for on_jobs_complete: {}",
-                e
             );
         }
 
@@ -3104,12 +3161,12 @@ impl<C> Server<C> {
                     );
                     if let Err(e) = self
                         .workflow_actions_api
-                        .check_and_trigger_actions(workflow_id, "on_workflow_complete", None, None)
+                        .arm_event_actions(workflow_id, "on_workflow_complete")
                         .await
                     {
                         error!(
-                            "Failed to check_and_trigger_actions for on_workflow_complete: {}",
-                            e
+                            "Failed to arm on_workflow_complete actions workflow_id={}: {}",
+                            workflow_id, e
                         );
                     }
                 }

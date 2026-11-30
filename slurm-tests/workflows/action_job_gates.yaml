@@ -1,0 +1,139 @@
+# Test: Job-gated action triggers with retried and canceled gate jobs
+#
+# Stage 1 (allocation 1): setup succeeds, flaky fails once and is retried, doomed fails.
+# Stage 2 (allocation 2): after_ok runs; after_doomed is canceled because doomed failed.
+# The orphan jobs both depend on doomed, so both are canceled.
+#
+# Verifies:
+#   - on_jobs_complete waits for a retried gate: the failed first attempt does not count.
+#   - on_jobs_ready fires when some gates were canceled and the rest are ready.
+#   - on_jobs_ready never fires when every gate was canceled (no third allocation).
+#   - on_jobs_complete never fires when every gate was canceled.
+
+name: action_job_gates
+description: Job-gated actions with retried and canceled gate jobs
+project: slurm-tests
+execution_config:
+  mode: direct
+
+failure_handlers:
+  - name: retry_on_exit_42
+    rules:
+      - exit_codes: [42]
+        max_retries: 2
+
+resource_requirements:
+  - name: small
+    num_cpus: 1
+    memory: 512m
+    runtime: PT3M
+
+jobs:
+  - name: setup
+    command: echo "setup done"
+    resource_requirements: small
+    scheduler: stage1_scheduler
+
+  - name: flaky
+    command: |
+      if [ "${TORC_ATTEMPT_ID:-1}" -eq 1 ]; then
+        echo "flaky: failing first attempt"
+        exit 42
+      fi
+      # Leave time for an action that fires too early to be seen before the marker exists.
+      sleep 30
+      mkdir -p PLACEHOLDER_RUN_DIR/markers
+      touch PLACEHOLDER_RUN_DIR/markers/action_job_gates_retry_done
+      echo "flaky: succeeded on attempt $TORC_ATTEMPT_ID"
+    resource_requirements: small
+    scheduler: stage1_scheduler
+    failure_handler: retry_on_exit_42
+
+  - name: doomed
+    command: |
+      echo "doomed: failing"
+      exit 1
+    resource_requirements: small
+    scheduler: stage1_scheduler
+
+  - name: after_ok
+    command: echo "after_ok ran on $(hostname)"
+    resource_requirements: small
+    scheduler: stage2_scheduler
+    depends_on: [setup, flaky]
+
+  - name: after_doomed
+    command: echo "after_doomed must not run"
+    resource_requirements: small
+    scheduler: stage2_scheduler
+    depends_on: [doomed]
+
+  - name: orphan_1
+    command: echo "orphan_1 must not run"
+    resource_requirements: small
+    scheduler: orphan_scheduler
+    depends_on: [doomed]
+
+  - name: orphan_2
+    command: echo "orphan_2 must not run"
+    resource_requirements: small
+    scheduler: orphan_scheduler
+    depends_on: [doomed]
+
+slurm_schedulers:
+  - name: stage1_scheduler
+    account: PLACEHOLDER_ACCOUNT
+    partition: PLACEHOLDER_PARTITION
+    walltime: "00:10:00"
+    nodes: 1
+
+  - name: stage2_scheduler
+    account: PLACEHOLDER_ACCOUNT
+    partition: PLACEHOLDER_PARTITION
+    walltime: "00:10:00"
+    nodes: 1
+
+  - name: orphan_scheduler
+    account: PLACEHOLDER_ACCOUNT
+    partition: PLACEHOLDER_PARTITION
+    walltime: "00:10:00"
+    nodes: 1
+
+actions:
+  - trigger_type: "on_workflow_start"
+    action_type: "schedule_nodes"
+    scheduler: "stage1_scheduler"
+    scheduler_type: "slurm"
+    num_allocations: 1
+
+  - trigger_type: "on_jobs_complete"
+    action_type: "run_commands"
+    jobs: [setup, flaky]
+    commands:
+      - >-
+        mkdir -p PLACEHOLDER_RUN_DIR/markers &&
+        if [ -f PLACEHOLDER_RUN_DIR/markers/action_job_gates_retry_done ];
+        then touch PLACEHOLDER_RUN_DIR/markers/action_job_gates_fired_after_retry;
+        else touch PLACEHOLDER_RUN_DIR/markers/action_job_gates_fired_before_retry; fi
+
+  - trigger_type: "on_jobs_ready"
+    action_type: "schedule_nodes"
+    jobs: [after_ok, after_doomed]
+    scheduler: "stage2_scheduler"
+    scheduler_type: "slurm"
+    num_allocations: 1
+
+  - trigger_type: "on_jobs_ready"
+    action_type: "schedule_nodes"
+    jobs: [orphan_1, orphan_2]
+    scheduler: "orphan_scheduler"
+    scheduler_type: "slurm"
+    num_allocations: 1
+
+  - trigger_type: "on_jobs_complete"
+    action_type: "run_commands"
+    jobs: [orphan_1, orphan_2]
+    commands:
+      - >-
+        mkdir -p PLACEHOLDER_RUN_DIR/markers &&
+        touch PLACEHOLDER_RUN_DIR/markers/action_job_gates_orphans_complete

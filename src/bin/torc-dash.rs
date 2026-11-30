@@ -12,7 +12,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, Request, StatusCode, header},
     response::{
-        Html, IntoResponse, Response,
+        IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
     },
     routing::{get, post},
@@ -33,6 +33,9 @@ use tracing::{debug, error, info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 /// Embedded static assets for the dashboard
+#[path = "torc-dash/ui/mod.rs"]
+mod ui;
+
 #[derive(Embed)]
 #[folder = "torc-dash/static/"]
 struct Assets;
@@ -68,13 +71,37 @@ struct McpClient {
     peer: rmcp::service::Peer<rmcp::service::RoleClient>,
     /// Cached tool definitions from the MCP server
     tools: Vec<rmcp::model::Tool>,
+    /// Keeps the session alive: dropping the running service cancels it and closes the
+    /// transport, so every later tool call would fail with "Transport closed".
+    _service: rmcp::service::RunningService<rmcp::service::RoleClient, ()>,
+}
+
+/// The torc-dash that runs the host routes for this one (`--agent-url`).
+struct Agent {
+    /// Its base URL, without a trailing slash.
+    url: String,
+    /// Its dashboard token, if it requires one (TORC_DASH_AGENT_TOKEN).
+    token: Option<String>,
+}
+
+/// The torc-server user name the dashboard acts as: the login node's when an agent runs the torc
+/// commands (this computer's user name may differ), else [`torc::get_username`].
+static USER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn username() -> String {
+    USER.get().cloned().unwrap_or_else(torc::get_username)
 }
 
 /// Application state shared across handlers
 struct AppState {
+    /// Where the host routes run when not here: a torc-dash on the machine that has the torc
+    /// CLI, the job files, and Slurm (the login node). None: they run in this process.
+    agent: Option<Agent>,
+    /// The host routes as a service, for `ui::kit::host`. Set once the router is built.
+    host: std::sync::OnceLock<Router>,
     /// URL of the torc-server API
     api_url: String,
-    /// HTTP client for proxying requests
+    /// HTTP client for torc-server and the AI chat provider
     client: reqwest::Client,
     /// Path to the torc CLI binary (defaults to "torc" in PATH)
     torc_bin: String,
@@ -101,7 +128,7 @@ struct AppState {
     server_auth: Option<(String, String)>,
     /// Hostnames requests may name in `Host` (lowercase, no port); None allows any.
     allowed_hosts: Option<Vec<String>>,
-    /// Secret that API and proxy requests must carry (header or `token` query parameter). None
+    /// Secret that UI and API requests must carry (header or `token` query parameter). None
     /// on a UNIX socket, whose file permissions already restrict access, or with --no-token.
     token: Option<String>,
     /// PIDs of the live `torc run` processes started from the dashboard, by workflow id, so they
@@ -109,13 +136,12 @@ struct AppState {
     local_runs: Mutex<std::collections::HashMap<String, Vec<u32>>>,
 }
 
-/// Header carrying the dashboard token. Not `Authorization`, which the proxy passes through to
-/// torc-server as the user's own login.
+/// Header carrying the dashboard token.
 const TOKEN_HEADER: &str = "x-torc-dash-token";
 
-/// Whether `path` reaches torc-dash's API or the torc-server proxy, rather than the static UI.
+/// Whether `path` reaches torc-dash's UI views or JSON API, rather than the shell or static files.
 fn is_api_path(path: &str) -> bool {
-    path.starts_with("/api/") || path.starts_with("/torc-service/")
+    path.starts_with("/api/") || path.starts_with("/ui/")
 }
 
 /// Splits a `token` parameter out of a query string: (token, remaining query).
@@ -174,9 +200,9 @@ fn allowed_host_list(bind_host: &str, extra: &[String]) -> Option<Vec<String>> {
 ///
 /// - `Host` must be an allowed name. A DNS-rebinding page reaches the dashboard under its own
 ///   hostname, so this keeps it out even though the browser considers it same-origin.
-/// - API and proxy routes refuse requests the browser marks as coming from another site
+/// - UI and API routes refuse requests the browser marks as coming from another site
 ///   (`Sec-Fetch-Site` other than same-origin or none). That covers requests a hostile page can
-///   make without a CORS preflight, such as a GET of `/api/cli/run-stream`. UI routes are exempt:
+///   make without a CORS preflight, such as a GET of `/api/cli/run-stream`. The shell page is exempt:
 ///   opening the dashboard is a navigation, which Torc Desktop makes from its own `tauri://` page.
 ///   Clients that don't send the header (curl, Torc Desktop's readiness probe) are unaffected.
 fn check_request(
@@ -206,7 +232,7 @@ fn check_request(
 }
 
 /// Middleware applying [`check_request`] to every request, and requiring the dashboard token on
-/// API and proxy routes. Anyone who can connect to a TCP port (on a shared login node, every
+/// UI and API routes. Anyone who can connect to a TCP port (on a shared login node, every
 /// user) would otherwise act with this user's torc-server login and files.
 async fn guard_requests(
     State(state): State<Arc<AppState>>,
@@ -230,8 +256,8 @@ async fn guard_requests(
     if let Some(expected) = &state.token
         && is_api_path(req.uri().path())
     {
-        // EventSource cannot set headers, so streams pass the token as a query parameter.
-        // Strip it so it is never forwarded to torc-server.
+        // Downloads are navigations, which cannot set headers, so they pass the token as a query
+        // parameter. Strip it so handlers never see it.
         let (from_query, rest) = take_token_param(req.uri().query().unwrap_or(""));
         let given = req
             .headers()
@@ -266,6 +292,98 @@ async fn guard_requests(
         req.headers_mut().remove(TOKEN_HEADER);
     }
     next.run(req).await
+}
+
+/// Largest request body a host route accepts, here or forwarded. Above axum's 2 MiB default:
+/// the UI re-sends bodies it accepted (specs, imports) as JSON, which may be a little larger
+/// than what it received.
+const HOST_BODY_LIMIT: usize = 8 * 1024 * 1024;
+
+/// Starts a request to the agent's `path` (with query), carrying its token.
+fn agent_request(
+    client: &reqwest::Client,
+    agent: &Agent,
+    method: axum::http::Method,
+    path: &str,
+) -> reqwest::RequestBuilder {
+    let req = client.request(method, format!("{}{}", agent.url, path));
+    match &agent.token {
+        Some(token) => req.header(TOKEN_HEADER, token),
+        None => req,
+    }
+}
+
+/// GET a JSON route of the agent.
+async fn agent_get(
+    client: &reqwest::Client,
+    agent: &Agent,
+    path: &str,
+) -> Result<serde_json::Value, String> {
+    let resp = agent_request(client, agent, axum::http::Method::GET, path)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("HTTP {status}"));
+    }
+    resp.json().await.map_err(|e| e.to_string())
+}
+
+/// Middleware on the host routes: with an agent, send the request there and stream its answer
+/// back (run output and chat are event streams); without one, run the handler here.
+async fn forward_to_agent(
+    State(state): State<Arc<AppState>>,
+    req: Request<Body>,
+    next: axum::middleware::Next,
+) -> Response {
+    let Some(agent) = &state.agent else {
+        return next.run(req).await;
+    };
+    let (parts, body) = req.into_parts();
+    let path = parts
+        .uri
+        .path_and_query()
+        .map_or(parts.uri.path(), |p| p.as_str());
+    let failed = |e: String| {
+        warn!("Could not forward {} to {}: {}", path, agent.url, e);
+        let message = format!("Cannot reach the torc-dash at {}: {e}", agent.url);
+        (
+            StatusCode::BAD_GATEWAY,
+            // Readable both as a CliResponse and as the `error` envelope of the other routes.
+            Json(serde_json::json!({
+                "success": false, "error": message, "stdout": "", "stderr": message,
+                "exit_code": null,
+            })),
+        )
+            .into_response()
+    };
+    // The handler's extractor would enforce the limit; forwarding has to itself.
+    let Ok(body) = axum::body::to_bytes(body, HOST_BODY_LIMIT).await else {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "Request body is too large").into_response();
+    };
+    let mut out = agent_request(&state.client, agent, parts.method.clone(), path).body(body);
+    if let Some(v) = parts.headers.get(header::CONTENT_TYPE) {
+        out = out.header(header::CONTENT_TYPE, v);
+    }
+    let resp = match out.send().await {
+        Ok(r) => r,
+        Err(e) => return failed(e.to_string()),
+    };
+    let mut builder = Response::builder().status(resp.status());
+    for name in [
+        header::CONTENT_TYPE,
+        header::CONTENT_DISPOSITION,
+        header::CACHE_CONTROL,
+    ] {
+        if let Some(v) = resp.headers().get(&name) {
+            builder = builder.header(name, v);
+        }
+    }
+    builder
+        .body(Body::from_stream(resp.bytes_stream()))
+        .unwrap_or_else(|e| failed(e.to_string()))
 }
 
 /// Adds the torc-server login to a request bound for torc-server (never for other hosts, such
@@ -311,6 +429,13 @@ struct Cli {
     /// Path to torc CLI binary
     #[arg(long, default_value = "torc", env = "TORC_BIN")]
     torc_bin: String,
+
+    /// URL of another torc-dash (usually on an HPC login node, reached through an SSH forward)
+    /// that runs the torc commands, file access, and AI chat for this one. This torc-dash then
+    /// only renders the UI and reads from torc-server, which must be the same server the other
+    /// one uses. If that torc-dash requires a token, set TORC_DASH_AGENT_TOKEN.
+    #[arg(long, env = "TORC_DASH_AGENT_URL")]
+    agent_url: Option<String>,
 
     /// Path to torc-server binary
     #[arg(long, default_value = "torc-server", env = "TORC_SERVER_BIN")]
@@ -494,6 +619,29 @@ async fn main() -> Result<()> {
         dash_config.torc_server_bin.clone()
     };
     let standalone = cli.standalone || dash_config.standalone;
+    // Checked before standalone mode starts its server, so a refusal leaves nothing running.
+    let agent = match cli.agent_url.as_deref().map(str::trim) {
+        Some(url) if !url.is_empty() => {
+            if standalone {
+                anyhow::bail!(
+                    "--agent-url cannot be combined with --standalone: the other torc-dash \
+                     could not reach a server private to this one"
+                );
+            }
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                anyhow::bail!("--agent-url must start with http:// or https://: {url}");
+            }
+            info!("Running torc commands through the torc-dash at {}", url);
+            Some(Agent {
+                url: url.trim_end_matches('/').to_string(),
+                // From the environment only, like TORC_DASH_TOKEN.
+                token: std::env::var("TORC_DASH_AGENT_TOKEN")
+                    .ok()
+                    .filter(|t| !t.trim().is_empty()),
+            })
+        }
+        _ => None,
+    };
     let server_port = if explicit("server_port") {
         cli.server_port
     } else {
@@ -733,6 +881,21 @@ async fn main() -> Result<()> {
         .build_async_client()
         .expect("Failed to build HTTP client with TLS config");
 
+    // The torc commands run as the agent's user, so list and log in as that user too, unless
+    // one is named here.
+    if let Some(agent) = &agent
+        && std::env::var("TORC_USERNAME").is_err()
+    {
+        match agent_get(&http_client, agent, "/api/user").await {
+            Ok(v) => {
+                if let Some(user) = v["user"].as_str() {
+                    let _ = USER.set(user.to_string());
+                }
+            }
+            Err(e) => warn!("Could not ask {} for its user name: {}", agent.url, e),
+        }
+    }
+
     apply_chat_config(&mut cli, &dash_config.chat, &explicit);
 
     // Resolve LLM provider configuration based on --llm-provider or available credentials
@@ -863,7 +1026,7 @@ async fn main() -> Result<()> {
     let server_auth = std::env::var("TORC_PASSWORD")
         .ok()
         .filter(|p| !p.is_empty())
-        .map(|p| (torc::get_username(), p));
+        .map(|p| (username(), p));
     if let Some((user, _)) = &server_auth {
         info!("Authenticating to torc-server as {}", user);
     }
@@ -902,6 +1065,8 @@ async fn main() -> Result<()> {
     };
 
     let state = Arc::new(AppState {
+        agent,
+        host: std::sync::OnceLock::new(),
         token,
         server_auth,
         api_url: final_api_url,
@@ -920,12 +1085,9 @@ async fn main() -> Result<()> {
         local_runs: Mutex::new(std::collections::HashMap::new()),
     });
 
-    // Build router
-    let app = Router::new()
-        // Static files and dashboard
-        .route("/", get(index_handler))
-        .route("/static/{*path}", get(static_handler))
-        // CLI command endpoints
+    // The host routes: everything that needs the torc CLI, the job files, Slurm, or the AI
+    // chat's MCP server. With --agent-url they are forwarded to the torc-dash on that machine.
+    let host_routes = Router::new()
         .route("/api/cli/create", post(cli_create_handler))
         .route("/api/cli/create-slurm", post(cli_create_slurm_handler))
         .route("/api/cli/validate", post(cli_validate_handler))
@@ -957,46 +1119,45 @@ async fn main() -> Result<()> {
             "/api/cli/resource-samples",
             post(cli_resource_samples_handler),
         )
-        .route("/api/workflow-schema", get(workflow_schema_handler))
         .route("/api/cli/plot-resources", post(cli_plot_resources_handler))
         .route(
             "/api/cli/list-resource-dbs",
             post(cli_list_resource_dbs_handler),
         )
-        // Slurm debugging endpoints
         .route(
             "/api/cli/slurm-parse-logs",
             post(cli_slurm_parse_logs_handler),
         )
         .route("/api/cli/slurm-sacct", post(cli_slurm_sacct_handler))
-        // HPC profile detection (used for Slurm checkbox in create modal)
         .route("/api/cli/hpc-profiles", get(cli_hpc_profiles_handler))
-        // Server management endpoints
-        .route("/api/server/start", post(server_start_handler))
-        .route("/api/server/stop", post(server_stop_handler))
-        .route("/api/server/status", get(server_status_handler))
-        // AI Chat endpoints
         .route("/api/chat", post(chat_handler))
         .route("/api/chat/status", get(chat_status_handler))
         .route("/api/chat/configure", post(configure_chat_handler))
-        // Version endpoint
+        .layer(axum::extract::DefaultBodyLimit::max(HOST_BODY_LIMIT))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            forward_to_agent,
+        ))
+        .with_state(state.clone());
+    let _ = state.host.set(host_routes.clone());
+
+    let app = Router::new()
+        .route("/", get(ui::index_handler))
+        .route("/static/{*path}", get(static_handler))
+        .merge(ui::routes())
+        .route("/api/workflow-schema", get(workflow_schema_handler))
+        .route("/api/server/start", post(server_start_handler))
+        .route("/api/server/stop", post(server_stop_handler))
+        .route("/api/server/status", get(server_status_handler))
         .route("/api/version", get(version_handler))
-        // User endpoint
         .route("/api/user", get(user_handler))
-        // API proxy - catch all /torc-service/* requests
-        .route(
-            "/torc-service/{*path}",
-            get(proxy_handler)
-                .post(proxy_handler)
-                .put(proxy_handler)
-                .patch(proxy_handler)
-                .delete(proxy_handler),
-        )
+        .with_state(state.clone())
+        .merge(host_routes)
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             guard_requests,
         ))
-        .with_state(state.clone());
+        .layer(tower_http::compression::CompressionLayer::new().compress_when(WholeResponses));
 
     // Stop the managed torc-server when we are told to exit, so it does not outlive us.
     let shutdown = async move {
@@ -1109,112 +1270,62 @@ impl Drop for KillOnDrop {
     }
 }
 
-// ============== Static File Handlers ==============
+/// Which responses to gzip: those sent whole (their size is known up front), above 1 KB, and
+/// not images. Streams (run output, chat, live tails) are left alone, so their events are not
+/// held back in a compression buffer.
+#[derive(Clone)]
+struct WholeResponses;
 
-/// The dashboard UI, built from torc-dash/web into torc-dash/static/app/.
-async fn index_handler() -> impl IntoResponse {
-    match Assets::get("app/index.html") {
-        Some(content) => Html(content.data.into_owned()).into_response(),
-        None => (StatusCode::NOT_FOUND, "app/index.html not found").into_response(),
+impl tower_http::compression::Predicate for WholeResponses {
+    fn should_compress<B: axum::body::HttpBody>(&self, response: &axum::http::Response<B>) -> bool {
+        let image = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|t| t.as_bytes().starts_with(b"image/"));
+        !image
+            && response
+                .body()
+                .size_hint()
+                .exact()
+                .is_some_and(|n| n > 1024)
     }
 }
 
-async fn static_handler(Path(path): Path<String>) -> impl IntoResponse {
+// ============== Static File Handlers ==============
+
+/// Static assets: the UI's script and styles (torc-dash/static/ui/) and images.
+///
+/// URLs carry no version, so the browser revalidates each file (`no-cache`) against an ETag of
+/// its content and gets an empty 304 unless a new torc-dash changed it.
+async fn static_handler(Path(path): Path<String>, headers: HeaderMap) -> impl IntoResponse {
     let path = path.trim_start_matches('/');
 
     match Assets::get(path) {
         Some(content) => {
+            let hash = content.metadata.sha256_hash();
+            let etag = format!(
+                "\"{}\"",
+                hash.iter().map(|b| format!("{b:02x}")).collect::<String>()
+            );
+            let cache = [
+                (header::ETAG, etag.as_str()),
+                (header::CACHE_CONTROL, "no-cache"),
+            ];
+            if headers
+                .get(header::IF_NONE_MATCH)
+                .is_some_and(|v| v.as_bytes() == etag.as_bytes())
+            {
+                return (StatusCode::NOT_MODIFIED, cache).into_response();
+            }
             let mime = mime_guess::from_path(path).first_or_octet_stream();
             (
+                cache,
                 [(header::CONTENT_TYPE, mime.as_ref())],
                 content.data.into_owned(),
             )
                 .into_response()
         }
         None => (StatusCode::NOT_FOUND, format!("File not found: {}", path)).into_response(),
-    }
-}
-
-// ============== API Proxy Handler ==============
-
-async fn proxy_handler(
-    State(state): State<Arc<AppState>>,
-    req: Request<Body>,
-) -> impl IntoResponse {
-    let path = req.uri().path();
-    let query = req
-        .uri()
-        .query()
-        .map(|q| format!("?{}", q))
-        .unwrap_or_default();
-    let method = req.method().clone();
-
-    // Build the target URL - strip /torc-service/v1 prefix since api_url already contains it
-    let target_path = path.strip_prefix("/torc-service/v1").unwrap_or(path);
-    let target_url = format!("{}{}{}", state.api_url, target_path, query);
-
-    // Build the proxied request
-    let mut proxy_req = state.client.request(method, &target_url);
-    // A login the browser sent itself takes precedence.
-    let browser_auth = req.headers().contains_key(header::AUTHORIZATION);
-    if !browser_auth {
-        proxy_req = with_server_auth(proxy_req, &state.server_auth);
-    }
-
-    // Copy headers
-    for (name, value) in req.headers() {
-        if name != header::HOST {
-            proxy_req = proxy_req.header(name, value);
-        }
-    }
-
-    // Get body
-    let body_bytes = match axum::body::to_bytes(req.into_body(), usize::MAX).await {
-        Ok(bytes) => bytes,
-        Err(e) => {
-            error!("Failed to read request body: {}", e);
-            return (
-                StatusCode::BAD_REQUEST,
-                format!("Failed to read body: {}", e),
-            )
-                .into_response();
-        }
-    };
-
-    if !body_bytes.is_empty() {
-        proxy_req = proxy_req.body(body_bytes);
-    }
-
-    // Execute request
-    match proxy_req.send().await {
-        Ok(resp) => {
-            let status = StatusCode::from_u16(resp.status().as_u16())
-                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            if status == StatusCode::UNAUTHORIZED && !browser_auth {
-                // Say why, instead of the server's bare "Unauthorized".
-                let message = unauthorized_message(&state, &target_url, resp.url().as_str());
-                warn!("{}", message);
-                return (status, Json(serde_json::json!({ "message": message }))).into_response();
-            }
-            let headers = resp.headers().clone();
-
-            let mut response = Response::builder().status(status);
-
-            for (name, value) in headers.iter() {
-                response = response.header(name, value);
-            }
-
-            // Stream the body instead of buffering it
-            let stream = resp.bytes_stream();
-            response
-                .body(Body::from_stream(stream))
-                .unwrap()
-                .into_response()
-        }
-        Err(e) => {
-            error!("Proxy request failed: {}", e);
-            (StatusCode::BAD_GATEWAY, format!("Proxy error: {}", e)).into_response()
-        }
     }
 }
 
@@ -1361,7 +1472,7 @@ struct SyncStatusRequest {
     dry_run: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct CliResponse {
     success: bool,
     stdout: String,
@@ -4019,6 +4130,15 @@ async fn version_handler(State(state): State<Arc<AppState>>) -> impl IntoRespons
         None => (None, None, None, None),
     };
 
+    // A server mismatch is the more serious one; otherwise report a differing agent.
+    let (version_mismatch, mismatch_severity) = match (version_mismatch, &state.agent) {
+        (None, Some(agent)) => match agent_warning(&state, agent).await {
+            Some(w) => (Some(w), Some("minor".to_string())),
+            None => (None, mismatch_severity),
+        },
+        (m, _) => (m, mismatch_severity),
+    };
+
     // Extract just the semver from server version (strip git hash suffix for display)
     let server_version_display = server_version
         .as_ref()
@@ -4033,6 +4153,31 @@ async fn version_handler(State(state): State<Arc<AppState>>) -> impl IntoRespons
         mismatch_severity,
         api_url: redact_url(&state.api_url),
         can_stop_runs: cfg!(unix),
+    })
+}
+
+/// What would make this torc-dash and its agent disagree: another version (they exchange the
+/// host routes' JSON), or another torc-server (workflow ids would mean different workflows).
+async fn agent_warning(state: &AppState, agent: &Agent) -> Option<String> {
+    let v = match agent_get(&state.client, agent, "/api/version").await {
+        Ok(v) => v,
+        Err(e) => return Some(format!("Cannot reach the torc-dash at {}: {e}", agent.url)),
+    };
+    let ours = env!("CARGO_PKG_VERSION");
+    let theirs = v["version"].as_str().unwrap_or("unknown");
+    if theirs != ours {
+        return Some(format!(
+            "The torc-dash that runs torc commands is v{theirs}; this one is v{ours}. Use the \
+             same version for both."
+        ));
+    }
+    let ours = redact_url(&state.api_url);
+    let theirs = v["api_url"].as_str().unwrap_or_default();
+    (theirs.trim_end_matches('/') != ours.trim_end_matches('/')).then(|| {
+        format!(
+            "The torc-dash that runs torc commands uses torc-server {theirs}; this one uses \
+             {ours}. They must be the same server."
+        )
     })
 }
 
@@ -4057,9 +4202,7 @@ struct UserResponse {
 
 /// Return the current user from the environment
 async fn user_handler() -> impl IntoResponse {
-    let user = torc::get_username();
-
-    Json(UserResponse { user })
+    Json(UserResponse { user: username() })
 }
 
 /// Execute a torc CLI command
@@ -4576,7 +4719,7 @@ async fn ensure_mcp_client(
         .map_err(|e| anyhow::anyhow!("Failed to spawn torc-mcp-server: {}", e))?;
 
     // Connect as MCP client
-    let running_service: rmcp::service::RunningService<rmcp::service::RoleClient, _> = ()
+    let running_service: rmcp::service::RunningService<rmcp::service::RoleClient, ()> = ()
         .serve(child_process)
         .await
         .map_err(|e| anyhow::anyhow!("MCP handshake failed: {}", e))?;
@@ -4622,6 +4765,7 @@ async fn ensure_mcp_client(
     *guard = Some(McpClient {
         peer: peer.clone(),
         tools: tools.clone(),
+        _service: running_service,
     });
 
     Ok((peer, tools))
@@ -5677,11 +5821,7 @@ mod tests {
             Some("cross-site"),
             "/api/cli/run-stream"
         ));
-        assert!(!ok(
-            "localhost:8090",
-            Some("same-site"),
-            "/torc-service/v1/workflows"
-        ));
+        assert!(!ok("localhost:8090", Some("same-site"), "/ui/tab"));
         // ...but navigating to the UI from elsewhere (Torc Desktop's tauri:// page) is fine.
         assert!(ok("127.0.0.1:23456", Some("cross-site"), "/"));
         assert!(ok("localhost", Some("none"), "/api/version"));

@@ -1,0 +1,84 @@
+# Test: Re-arming actions after a partial reset and reinitialize
+#
+# Stage 1 (allocation 1): stage1_job.
+# Stage 2 (allocation 2): stage2_ok succeeds; stage2_flaky fails on the first run.
+# The test then resets the failed job with --reinit and runs `torc submit <id>`.
+#
+# Verifies:
+#   - The on_jobs_ready action gating the reset job is re-armed and `submit` fires it
+#     (one new allocation, and the job completes).
+#   - The on_workflow_start action is kept: stage 1 is not scheduled again.
+#   - The on_jobs_complete action on the untouched stage1_job does not run again.
+
+name: action_reinit_rearm
+description: Partial reset + reinit re-arms only the actions whose gate jobs were reset
+project: slurm-tests
+execution_config:
+  mode: direct
+
+resource_requirements:
+  - name: small
+    num_cpus: 1
+    memory: 512m
+    runtime: PT3M
+
+jobs:
+  - name: stage1_job
+    command: echo "stage1_job done"
+    resource_requirements: small
+    scheduler: stage1_scheduler
+
+  - name: stage2_ok
+    command: echo "stage2_ok done"
+    resource_requirements: small
+    scheduler: stage2_scheduler
+    depends_on: [stage1_job]
+
+  - name: stage2_flaky
+    command: |
+      marker=PLACEHOLDER_RUN_DIR/markers/action_reinit_rearm_first_run
+      mkdir -p PLACEHOLDER_RUN_DIR/markers
+      if [ ! -f "$marker" ]; then
+        touch "$marker"
+        echo "stage2_flaky: failing on the first run"
+        exit 1
+      fi
+      echo "stage2_flaky: succeeded after reset"
+    resource_requirements: small
+    scheduler: stage2_scheduler
+    depends_on: [stage1_job]
+
+slurm_schedulers:
+  - name: stage1_scheduler
+    account: PLACEHOLDER_ACCOUNT
+    partition: PLACEHOLDER_PARTITION
+    walltime: "00:10:00"
+    nodes: 1
+
+  - name: stage2_scheduler
+    account: PLACEHOLDER_ACCOUNT
+    partition: PLACEHOLDER_PARTITION
+    walltime: "00:10:00"
+    nodes: 1
+
+actions:
+  - trigger_type: "on_workflow_start"
+    action_type: "schedule_nodes"
+    scheduler: "stage1_scheduler"
+    scheduler_type: "slurm"
+    num_allocations: 1
+
+  - trigger_type: "on_jobs_complete"
+    action_type: "run_commands"
+    jobs: [stage1_job]
+    commands:
+      - >-
+        mkdir -p PLACEHOLDER_RUN_DIR/markers &&
+        echo fired >> PLACEHOLDER_RUN_DIR/markers/action_reinit_rearm_stage1_complete
+
+  - trigger_type: "on_jobs_ready"
+    action_type: "schedule_nodes"
+    jobs: [stage2_ok, stage2_flaky]
+    scheduler: "stage2_scheduler"
+    scheduler_type: "slurm"
+    num_allocations: 1

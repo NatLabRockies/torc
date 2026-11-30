@@ -83,6 +83,8 @@ Options:
       --no-token              Serve the API without a token (only behind an authenticating proxy)
   -a, --api-url <API_URL>     Torc server API URL [default: http://localhost:8080/torc-service/v1]
       --torc-bin <PATH>       Path to torc CLI binary [default: torc]
+      --agent-url <URL>       Another torc-dash that runs torc commands, file access, and AI chat
+                              for this one [env: TORC_DASH_AGENT_URL]
       --torc-server-bin       Path to torc-server binary [default: torc-server]
       --standalone            Auto-start torc-server alongside dashboard
       --server-port <PORT>    Server port in standalone mode (0 = auto-detect) [default: 0]
@@ -107,6 +109,39 @@ Options:
       --github-models-base-url     GitHub Models URL [default: https://models.inference.ai.azure.com]
       --github-models-model        GitHub Models model [default: gpt-4o] [env: GITHUB_MODELS_MODEL]
 ```
+
+### Running the UI Apart from the Torc Commands
+
+By default one torc-dash does everything: it renders the UI, reads from torc-server, runs `torc`
+commands, and reads job files. On an HPC system that means running it on a login node and viewing it
+through an SSH tunnel, so every click crosses the tunnel.
+
+If your computer can reach torc-server directly, you can run a second torc-dash on your computer for
+the UI and keep the first one only for what needs the login node:
+
+```bash
+# On the login node
+torc-dash --socket /tmp/torc-dash-$USER.sock --api-url https://torc.example.org/torc-service/v1
+
+# On your computer: forward a port to that socket, then start the UI
+ssh -N -L 8091:/tmp/torc-dash-$USER.sock user@login.example.org &
+torc-dash --api-url https://torc.example.org/torc-service/v1 --agent-url http://127.0.0.1:8091
+```
+
+The torc-dash on your computer renders pages and reads workflows, jobs, and events straight from
+torc-server. It forwards torc commands (create, submit, run, recover), job files and logs, resource
+databases, Slurm queries, downloads, and AI chat to the one on the login node.
+
+- Both must use the **same torc-server** and the **same torc version**. The dashboard warns when
+  they differ.
+- Your computer needs the server login too (`TORC_PASSWORD`). The user name defaults to the one on
+  the login node.
+- `--agent-url` cannot be combined with `--standalone`.
+- If the other torc-dash listens on TCP instead of a socket, pass its token in
+  `TORC_DASH_AGENT_TOKEN`.
+
+[Torc Desktop](./desktop.md) sets all of this up when you choose **Run the dashboard on this
+computer**.
 
 ## Features
 
@@ -183,11 +218,10 @@ A YAML editor for workflow specs, driven by the workflow-spec JSON Schema:
   with their types and descriptions. After `key:`, fields with fixed values (such as
   `execution_config.mode` or booleans) list those values.
 - **Hover** a field name for its documentation.
-- **Problems are underlined as you type**: YAML syntax errors, unknown fields, missing required
-  fields, and wrong value types. **Validate** runs the full server-side check
-  (`torc create
-  --dry-run`), which also catches problems the schema can't express, such as
-  references to undefined jobs or files.
+- **Problems are underlined as you type** and listed below the editor (click one to jump to it):
+  syntax errors, unknown fields, values outside a fixed set, wrong value types, and the spec checks
+  of `torc create --dry-run`, such as references to undefined jobs or files. **Validate** shows the
+  full dry-run report.
 - **New from template** starts from a blank spec or one of a few examples from `examples/yaml`
   (basics, parameter sweeps and pipelines, Slurm, retries), with a preview.
 - **Insert** adds a building block (job, parameterized job, file, resource requirements, Slurm
@@ -550,7 +584,7 @@ starts.
 ## Security Considerations
 
 1. **Network Access**: By default, binds to 127.0.0.1 (localhost only)
-2. **Dashboard token**: On TCP, the API and torc-server proxy require a token, because anyone who
+2. **Dashboard token**: On TCP, the dashboard's views and API require a token, because anyone who
    can connect to the port (on a shared login node, every user) could otherwise act as you: run
    `torc`, write files, and use your torc-server login. torc-dash generates one and prints it in the
    startup URL, or takes a fixed one from the `TORC_DASH_TOKEN` environment variable (not printed;
@@ -614,13 +648,13 @@ See [Desktop App](./desktop.md) for installing and using it.
 
 - **Axum web framework** for HTTP server
 - **Embedded static assets**: the dashboard UI, built at compile time into the binary
-- **API proxy** to forward requests to torc-server
 - **CLI integration** for workflow operations
 - **MCP client** that spawns `torc-mcp-server` as a subprocess for AI Chat
 
-The UI is a Svelte and TypeScript app in `torc-dash/web/`, with typed API calls generated from the
-OpenAPI spec, Cytoscape.js for the dependency graph, and Plotly.js for resource charts (both loaded
-only when needed).
+The UI is rendered on the server in Rust and made interactive with Datastar, a small (about 33 KB)
+script embedded in the binary. The dependency graph and resource charts are drawn on the server as
+SVG, so the dashboard loads no charting or graph libraries and needs no internet access. The spec
+editor's CodeMirror bundle is also embedded, and loads only when the editor is first opened.
 
 ## Next Steps
 

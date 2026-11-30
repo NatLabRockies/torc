@@ -211,16 +211,39 @@ fn test_uninitialize_blocked_jobs(start_server: &ServerProcess) {
     // assert_eq!(bystander_post.status, Some(models::JobStatus::Completed));
 }
 
+fn assert_delete_rejected(config: &torc::client::Configuration, job: &models::JobModel) {
+    match apis::jobs_api::delete_job(config, job.id.unwrap()) {
+        Err(apis::Error::ResponseError(r)) => assert_eq!(r.status, 422, "{}", r.content),
+        other => panic!("Expected 422 deleting job {}, got {:?}", job.name, other),
+    }
+}
+
+/// A job can be deleted only while uninitialized and with no job depending on it. The diamond's
+/// dependencies are all implicit (files), so this covers the pre-initialization lookup.
 #[rstest]
 fn test_remove_job(start_server: &ServerProcess) {
-    assert!(start_server.child.id() > 0);
     let config = &start_server.config;
     let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
-    let work_dir = temp_dir.path();
-    let jobs = create_diamond_workflow(config, true, work_dir);
-    for (name, job) in &jobs {
-        let removed =
-            apis::jobs_api::delete_job(config, job.id.unwrap()).expect("Failed to delete job");
+    let jobs = create_diamond_workflow(config, false, temp_dir.path());
+    let workflow_id = jobs["preprocess"].workflow_id;
+
+    // Jobs with dependents are refused; nothing was deleted.
+    for name in ["preprocess", "work1", "work2"] {
+        assert_delete_rejected(config, &jobs[name]);
+    }
+
+    // Once initialized, no job can be deleted (not even the leaf), one at a time or all at once.
+    apis::workflows_api::initialize_jobs(config, workflow_id, None, None, None)
+        .expect("Failed to initialize jobs");
+    assert_delete_rejected(config, &jobs["postprocess"]);
+    assert!(apis::jobs_api::delete_jobs(config, workflow_id).is_err());
+
+    // Reset to uninitialized, then delete dependents before the jobs they depend on.
+    apis::workflows_api::reset_job_status(config, workflow_id, None, None, None)
+        .expect("Failed to reset job status");
+    for name in ["postprocess", "work1", "work2", "preprocess"] {
+        let removed = apis::jobs_api::delete_job(config, jobs[name].id.unwrap())
+            .expect("Failed to delete job");
         let result = apis::jobs_api::get_job(config, removed.id.unwrap());
         assert!(result.is_err(), "Expected job {} to be deleted", name);
     }

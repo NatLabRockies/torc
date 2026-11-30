@@ -66,7 +66,12 @@ map_response!(
     CreateEventResponse,
     SuccessfulResponse
 );
-map_response!(create_file_response, CreateFileResponse, SuccessfulResponse);
+map_response!(
+    create_file_response,
+    CreateFileResponse,
+    SuccessfulResponse,
+    UnprocessableContentErrorResponse => StatusCode::UNPROCESSABLE_ENTITY
+);
 map_response!(
     create_local_scheduler_response,
     CreateLocalSchedulerResponse,
@@ -465,10 +470,10 @@ map_response!(
     SuccessfulResponse,
     UnprocessableContentErrorResponse => StatusCode::UNPROCESSABLE_ENTITY
 );
-map_response!(delete_jobs_response, DeleteJobsResponse, SuccessfulResponse);
+map_response!(delete_jobs_response, DeleteJobsResponse, SuccessfulResponse, UnprocessableContentErrorResponse => StatusCode::UNPROCESSABLE_ENTITY);
 map_response!(get_job_response, GetJobResponse, SuccessfulResponse);
 map_response!(update_job_response, UpdateJobResponse, SuccessfulResponse, UnprocessableContentErrorResponse => StatusCode::UNPROCESSABLE_ENTITY);
-map_response!(delete_job_response, DeleteJobResponse, SuccessfulResponse);
+map_response!(delete_job_response, DeleteJobResponse, SuccessfulResponse, UnprocessableContentErrorResponse => StatusCode::UNPROCESSABLE_ENTITY);
 map_response!(
     complete_job_response,
     CompleteJobResponse,

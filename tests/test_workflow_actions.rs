@@ -122,7 +122,7 @@ fn test_create_workflow_action_schedule_nodes(start_server: &ServerProcess) {
 
     let action_body = workflow_action(
         workflow_id,
-        "on_jobs_ready",
+        "on_workflow_start",
         "schedule_nodes",
         action_config,
         None,
@@ -359,6 +359,7 @@ fn test_multiple_actions_different_triggers(start_server: &ServerProcess) {
     let config = &start_server.config;
     let workflow = create_test_workflow(config, "action_multi_trigger_workflow");
     let workflow_id = workflow.id.unwrap();
+    let gate = create_test_job(config, workflow_id, "gate").unwrap().id;
 
     // Create actions with different trigger types
     let triggers = vec![
@@ -373,8 +374,9 @@ fn test_multiple_actions_different_triggers(start_server: &ServerProcess) {
             "commands": [format!("echo 'Trigger: {}'", trigger)]
         });
 
+        let job_ids = trigger.starts_with("on_jobs_").then(|| vec![gate.unwrap()]);
         let action_body =
-            workflow_action(workflow_id, trigger, "run_commands", action_config, None);
+            workflow_action(workflow_id, trigger, "run_commands", action_config, job_ids);
 
         apis::workflow_actions_api::create_workflow_action(config, workflow_id, action_body)
             .unwrap_or_else(|_| panic!("Failed to create action for trigger: {}", trigger));
@@ -748,6 +750,32 @@ fn test_suppress_satisfied_schedule_actions(start_server: &ServerProcess) {
     let config = &start_server.config;
     let workflow = create_test_workflow(config, "mark_satisfied_schedule_workflow");
     let workflow_id = workflow.id.unwrap();
+    let manager = WorkflowManager::new(
+        config.clone(),
+        TorcConfig::load().unwrap_or_default(),
+        workflow,
+    );
+    // done_job completes before the actions exist; waiting_job stays Ready.
+    let done_job_id = create_test_job(config, workflow_id, "done")
+        .expect("create done job")
+        .id
+        .unwrap();
+    let waiting_job_id = create_test_job(config, workflow_id, "waiting")
+        .expect("create waiting job")
+        .id
+        .unwrap();
+    manager.initialize(true).expect("initialize");
+    let run_id = manager.get_run_id().expect("run_id");
+    let compute_node_id = create_test_compute_node(config, workflow_id).expect("compute node");
+    run_job_to_status(
+        config,
+        workflow_id,
+        done_job_id,
+        run_id,
+        compute_node_id,
+        0,
+        JobStatus::Completed,
+    );
 
     let schedule_config = json!({
         "scheduler_type": "slurm",
@@ -770,16 +798,15 @@ fn test_suppress_satisfied_schedule_actions(start_server: &ServerProcess) {
     .expect("Failed to create target action");
     let target_id = target.id.unwrap();
 
-    // Target 2: on_jobs_complete + schedule_nodes whose gating jobs already completed
-    // (trigger_count >= required_triggers) — this is the reported bug; must be marked executed.
-    let mut satisfied_body = workflow_action(
+    // Target 2: on_jobs_complete + schedule_nodes whose gating job already completed — this is
+    // the reported bug; must be marked executed.
+    let satisfied_body = workflow_action(
         workflow_id,
         "on_jobs_complete",
         "schedule_nodes",
         schedule_config.clone(),
-        Some(vec![1]), // required_triggers becomes 1 (one gating job)
+        Some(vec![done_job_id]),
     );
-    satisfied_body.trigger_count = 1; // already satisfied: trigger_count >= required_triggers
     let satisfied =
         apis::workflow_actions_api::create_workflow_action(config, workflow_id, satisfied_body)
             .expect("Failed to create satisfied on_jobs_complete action");
@@ -826,7 +853,7 @@ fn test_suppress_satisfied_schedule_actions(start_server: &ServerProcess) {
             "on_jobs_complete",
             "schedule_nodes",
             schedule_config.clone(),
-            Some(vec![2]), // required_triggers=1, trigger_count defaults to 0 → unsatisfied
+            Some(vec![waiting_job_id]), // still Ready → unsatisfied
         ),
     )
     .expect("Failed to create unsatisfied on_jobs_complete action");
@@ -916,7 +943,7 @@ fn test_update_action_cli_typed_flags(start_server: &ServerProcess) {
         workflow_id,
         workflow_action(
             workflow_id,
-            "on_jobs_ready",
+            "on_workflow_start",
             "schedule_nodes",
             json!({
                 "scheduler_type": "slurm",
@@ -987,7 +1014,7 @@ fn test_update_action_cli_json_payload(start_server: &ServerProcess) {
         workflow_id,
         workflow_action(
             workflow_id,
-            "on_jobs_ready",
+            "on_workflow_start",
             "schedule_nodes",
             json!({ "scheduler_type": "slurm", "scheduler_id": 1, "num_allocations": 2 }),
             None,
@@ -1039,7 +1066,7 @@ fn test_update_action_cli_flags_override_json(start_server: &ServerProcess) {
         workflow_id,
         workflow_action(
             workflow_id,
-            "on_jobs_ready",
+            "on_workflow_start",
             "schedule_nodes",
             json!({ "scheduler_type": "slurm", "scheduler_id": 1, "num_allocations": 2 }),
             None,
@@ -1098,7 +1125,7 @@ fn test_update_action_cli_no_fields_errors(start_server: &ServerProcess) {
         workflow_id,
         workflow_action(
             workflow_id,
-            "on_jobs_ready",
+            "on_workflow_start",
             "schedule_nodes",
             json!({ "scheduler_type": "slurm", "scheduler_id": 1 }),
             None,
@@ -1196,7 +1223,7 @@ fn test_delete_action_cli_json_mode(start_server: &ServerProcess) {
         workflow_id,
         workflow_action(
             workflow_id,
-            "on_jobs_ready",
+            "on_workflow_start",
             "schedule_nodes",
             json!({ "scheduler_type": "slurm", "scheduler_id": 1 }),
             None,
@@ -1235,7 +1262,7 @@ fn test_delete_action_cli_no_prompts(start_server: &ServerProcess) {
         workflow_id,
         workflow_action(
             workflow_id,
-            "on_jobs_ready",
+            "on_workflow_start",
             "schedule_nodes",
             json!({ "scheduler_type": "slurm", "scheduler_id": 1 }),
             None,
@@ -1284,7 +1311,7 @@ fn test_delete_workflow_action_success(start_server: &ServerProcess) {
         workflow_id,
         workflow_action(
             workflow_id,
-            "on_jobs_ready",
+            "on_workflow_start",
             "schedule_nodes",
             json!({ "scheduler_type": "slurm", "scheduler_id": 1 }),
             None,
@@ -1331,7 +1358,7 @@ fn test_delete_workflow_action_wrong_workflow(start_server: &ServerProcess) {
         workflow_a_id,
         workflow_action(
             workflow_a_id,
-            "on_jobs_ready",
+            "on_workflow_start",
             "schedule_nodes",
             json!({ "scheduler_type": "slurm", "scheduler_id": 1 }),
             None,
@@ -1652,16 +1679,16 @@ fn test_schedule_action_rearmed_when_gate_job_reset(start_server: &ServerProcess
 /// (see `examples/subgraphs/`), so its re-arm behavior on a full re-run matters in practice.
 ///
 /// This guards against keying the keep-executed decision off the action's own `trigger_count`. That
-/// would be wrong for `on_jobs_ready`: `count_jobs_in_satisfied_state` counts `Ready` as satisfied,
-/// and `reset_actions_for_reinitialize` runs AFTER `initialize_jobs` has already returned the reset
-/// gate to `Ready`. A *full* re-run of the gate would then still yield
-/// `trigger_count >= required_triggers`, the action that already fired would never be re-armed, no
-/// allocation would be requested, and the gate would sit `Ready` forever.
+/// would be wrong for `on_jobs_ready`: the gate counts treat `Ready` as satisfied,
+/// and a reset gate ends initialize as `Ready` again, so a *full* re-run of the gate would still
+/// yield `trigger_count >= required_triggers`. The action that already fired would never be
+/// re-armed, no allocation would be requested, and the gate would sit `Ready` forever.
 ///
-/// `reset_actions_for_reinitialize` instead measures keep-executed with the terminal-only
-/// `on_jobs_complete` notion, so a reset (now `Ready`, not terminal) gate correctly re-arms. This
-/// asserts that correct behavior (re-arm on a full re-run, exactly like the on_jobs_complete sibling
-/// test). It would fail against a `trigger_count`-based heuristic.
+/// Instead, `initialize_jobs` snapshots gate statuses before and during its status changes, and
+/// `reset_gate_job_ids` reports the gates this initialize actually reset.
+/// `reset_actions_for_reinitialize` (run in the same transaction) re-arms any job-gated action with
+/// a gate in that set, so this asserts re-arm on a full re-run, exactly like the on_jobs_complete
+/// sibling test.
 #[rstest]
 fn test_on_jobs_ready_schedule_action_rearmed_when_gate_job_reset(start_server: &ServerProcess) {
     let config = &start_server.config;
@@ -1843,6 +1870,248 @@ fn test_on_jobs_ready_satisfied_schedule_action_not_rearmed_on_subset_reinitiali
         !action_is_pending(config, workflow_id, action_id),
         "suppressed on_jobs_ready action must not be pending after a subset reinitialize"
     );
+}
+
+/// An on_jobs_ready schedule_nodes action that fired for a gate that is still Ready (its
+/// allocation has not started the job yet) must NOT be re-armed by a reinitialize that leaves the
+/// gate alone. The gate is not terminal, but it was not reset either: re-arming would submit a
+/// second allocation for the same job.
+#[rstest]
+fn test_on_jobs_ready_action_not_rearmed_when_ready_gate_untouched(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let workflow = create_test_workflow(config, "reinit_on_jobs_ready_ready_gate_untouched");
+    let workflow_id = workflow.id.unwrap();
+    let manager = WorkflowManager::new(
+        config.clone(),
+        TorcConfig::load().unwrap_or_default(),
+        workflow,
+    );
+
+    // Two independent roots: the gate (never runs) and another job that fails and is reset.
+    let gate_id = create_test_job(config, workflow_id, "gate")
+        .expect("create gate")
+        .id
+        .unwrap();
+    let other_id = create_test_job(config, workflow_id, "other")
+        .expect("create other")
+        .id
+        .unwrap();
+    let action_id = apis::workflow_actions_api::create_workflow_action(
+        config,
+        workflow_id,
+        workflow_action(
+            workflow_id,
+            "on_jobs_ready",
+            "schedule_nodes",
+            schedule_nodes_config(),
+            Some(vec![gate_id]),
+        ),
+    )
+    .expect("create action")
+    .id
+    .unwrap();
+
+    manager.initialize(true).expect("initialize");
+    let run_id = manager.get_run_id().expect("run_id");
+    let compute_node_id = create_test_compute_node(config, workflow_id).expect("compute node");
+
+    wait_for_pending_action(config, workflow_id);
+    apis::workflow_actions_api::claim_action(
+        config,
+        workflow_id,
+        action_id,
+        ClaimActionRequest {
+            compute_node_id: Some(compute_node_id),
+        },
+    )
+    .expect("claim action");
+
+    run_job_to_status(
+        config,
+        workflow_id,
+        other_id,
+        run_id,
+        compute_node_id,
+        1,
+        JobStatus::Failed,
+    );
+    apis::workflows_api::reset_job_status(config, workflow_id, Some(true), None, None)
+        .expect("reset failed jobs");
+    manager.reinitialize(true, false).expect("reinitialize");
+
+    assert_eq!(
+        apis::jobs_api::get_job(config, gate_id)
+            .unwrap()
+            .status
+            .unwrap(),
+        JobStatus::Ready,
+        "gate should still be Ready (it never ran and was not reset)"
+    );
+    assert!(
+        fetch_action(config, workflow_id, action_id).executed,
+        "action for an untouched Ready gate must stay executed (no duplicate allocation)"
+    );
+}
+
+/// A `Ready` gate whose upstream job is reset goes back to `Blocked`: it was reset (transitively)
+/// and will become ready again, so its fired on_jobs_ready action must be re-armed.
+#[rstest]
+fn test_on_jobs_ready_action_rearmed_when_ready_gate_reset_through_upstream(
+    start_server: &ServerProcess,
+) {
+    let config = &start_server.config;
+    let workflow = create_test_workflow(config, "reinit_ready_gate_reset_through_upstream");
+    let workflow_id = workflow.id.unwrap();
+    let manager = WorkflowManager::new(
+        config.clone(),
+        TorcConfig::load().unwrap_or_default(),
+        workflow,
+    );
+
+    let up_id = create_test_job(config, workflow_id, "up")
+        .expect("create up")
+        .id
+        .unwrap();
+    let mut gate = JobModel::new(workflow_id, "gate".to_string(), "echo gate".to_string());
+    gate.depends_on_job_ids = Some(vec![up_id]);
+    let gate_id = apis::jobs_api::create_job(config, gate)
+        .expect("create gate")
+        .id
+        .unwrap();
+    let action_id = apis::workflow_actions_api::create_workflow_action(
+        config,
+        workflow_id,
+        workflow_action(
+            workflow_id,
+            "on_jobs_ready",
+            "schedule_nodes",
+            schedule_nodes_config(),
+            Some(vec![gate_id]),
+        ),
+    )
+    .expect("create action")
+    .id
+    .unwrap();
+
+    manager.initialize(true).expect("initialize");
+    let run_id = manager.get_run_id().expect("run_id");
+    let compute_node_id = create_test_compute_node(config, workflow_id).expect("compute node");
+
+    // up completes -> gate Ready -> action fires (claimed); the gate never runs.
+    run_job_to_status(
+        config,
+        workflow_id,
+        up_id,
+        run_id,
+        compute_node_id,
+        0,
+        JobStatus::Completed,
+    );
+    wait_for_job_status(config, gate_id, JobStatus::Ready);
+    wait_for_specific_action_pending(config, workflow_id, action_id);
+    apis::workflow_actions_api::claim_action(
+        config,
+        workflow_id,
+        action_id,
+        ClaimActionRequest {
+            compute_node_id: Some(compute_node_id),
+        },
+    )
+    .expect("claim action");
+
+    // Reset the upstream job only; the initialize pushes the gate back to Blocked.
+    apis::jobs_api::manage_status_change(config, up_id, JobStatus::Uninitialized, run_id)
+        .expect("reset up");
+    manager.reinitialize(true, false).expect("reinitialize");
+
+    assert_eq!(
+        apis::jobs_api::get_job(config, gate_id)
+            .unwrap()
+            .status
+            .unwrap(),
+        JobStatus::Blocked
+    );
+    assert!(
+        !fetch_action(config, workflow_id, action_id).executed,
+        "action whose Ready gate was reset through its upstream must be re-armed"
+    );
+}
+
+/// A suppressed on_jobs_ready action whose `Blocked` gate this initialize did not touch stays
+/// suppressed: an unrelated job was reset, not the gate.
+#[rstest]
+fn test_suppressed_action_kept_when_blocked_gate_untouched(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let workflow = create_test_workflow(config, "reinit_suppressed_blocked_gate_untouched");
+    let workflow_id = workflow.id.unwrap();
+    let manager = WorkflowManager::new(
+        config.clone(),
+        TorcConfig::load().unwrap_or_default(),
+        workflow,
+    );
+
+    // up (root, stays Ready) -> gate (Blocked); other (root) fails and is reset.
+    let up_id = create_test_job(config, workflow_id, "up")
+        .expect("create up")
+        .id
+        .unwrap();
+    let mut gate = JobModel::new(workflow_id, "gate".to_string(), "echo gate".to_string());
+    gate.depends_on_job_ids = Some(vec![up_id]);
+    let gate_id = apis::jobs_api::create_job(config, gate)
+        .expect("create gate")
+        .id
+        .unwrap();
+    let other_id = create_test_job(config, workflow_id, "other")
+        .expect("create other")
+        .id
+        .unwrap();
+    let action_id = apis::workflow_actions_api::create_workflow_action(
+        config,
+        workflow_id,
+        workflow_action(
+            workflow_id,
+            "on_jobs_ready",
+            "schedule_nodes",
+            schedule_nodes_config(),
+            Some(vec![gate_id]),
+        ),
+    )
+    .expect("create action")
+    .id
+    .unwrap();
+
+    manager.initialize(true).expect("initialize");
+    let run_id = manager.get_run_id().expect("run_id");
+    let compute_node_id = create_test_compute_node(config, workflow_id).expect("compute node");
+    apis::workflow_actions_api::suppress_action(config, workflow_id, action_id)
+        .expect("suppress action");
+
+    run_job_to_status(
+        config,
+        workflow_id,
+        other_id,
+        run_id,
+        compute_node_id,
+        1,
+        JobStatus::Failed,
+    );
+    apis::workflows_api::reset_job_status(config, workflow_id, Some(true), None, None)
+        .expect("reset failed jobs");
+    manager.reinitialize(true, false).expect("reinitialize");
+
+    assert_eq!(
+        apis::jobs_api::get_job(config, gate_id)
+            .unwrap()
+            .status
+            .unwrap(),
+        JobStatus::Blocked
+    );
+    let after = fetch_action(config, workflow_id, action_id);
+    assert!(
+        after.executed,
+        "suppressed action with an untouched gate must stay suppressed"
+    );
+    assert_eq!(after.state.as_deref(), Some("suppressed"));
 }
 
 /// The keep-vs-re-arm decision is action-type-agnostic: a job-gated `run_commands` action whose
@@ -3861,7 +4130,7 @@ fn test_update_workflow_action_partial_merge(start_server: &ServerProcess) {
     // Create a schedule_nodes action with several fields
     let action_body = workflow_action(
         workflow_id,
-        "on_jobs_ready",
+        "on_workflow_start",
         "schedule_nodes",
         json!({
             "scheduler_type": "slurm",
@@ -3932,7 +4201,7 @@ fn test_update_workflow_action_invalid_field_rejected(start_server: &ServerProce
 
     let action_body = workflow_action(
         workflow_id,
-        "on_jobs_ready",
+        "on_workflow_start",
         "schedule_nodes",
         json!({ "scheduler_type": "slurm", "scheduler_id": 1 }),
         None,
@@ -4004,7 +4273,7 @@ fn test_update_workflow_action_wrong_workflow(start_server: &ServerProcess) {
 
     let action_body = workflow_action(
         workflow_a_id,
-        "on_jobs_ready",
+        "on_workflow_start",
         "schedule_nodes",
         json!({ "scheduler_type": "slurm", "scheduler_id": 1 }),
         None,
@@ -4047,7 +4316,7 @@ fn test_update_workflow_action_empty_and_non_object_body(start_server: &ServerPr
 
     let action_body = workflow_action(
         workflow_id,
-        "on_jobs_ready",
+        "on_workflow_start",
         "schedule_nodes",
         json!({ "scheduler_type": "slurm", "scheduler_id": 1 }),
         None,
@@ -4537,4 +4806,749 @@ fn test_older_client_without_result_reporting(start_server: &ServerProcess) {
     let later = now + chrono::Duration::minutes(STUCK_ACTION_CLAIM_MINUTES + 1);
     let (_, stuck) = problem_actions(std::slice::from_ref(&action), later);
     assert_eq!(stuck.len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// Job-gated triggers are evaluated from current job state, not from a stored counter.
+// ---------------------------------------------------------------------------
+
+/// Create a workflow with root jobs `names` and one action gated on all of them; initialize it.
+/// Returns (manager, workflow_id, job ids, action_id, run_id, compute_node_id).
+fn gated_workflow(
+    config: &torc::client::Configuration,
+    name: &str,
+    trigger_type: &str,
+    names: &[&str],
+) -> (WorkflowManager, i64, Vec<i64>, i64, i64, i64) {
+    let workflow = create_test_workflow(config, name);
+    let workflow_id = workflow.id.unwrap();
+    let manager = WorkflowManager::new(
+        config.clone(),
+        TorcConfig::load().unwrap_or_default(),
+        workflow,
+    );
+    let job_ids: Vec<i64> = names
+        .iter()
+        .map(|n| create_test_job(config, workflow_id, n).unwrap().id.unwrap())
+        .collect();
+    let action_id = apis::workflow_actions_api::create_workflow_action(
+        config,
+        workflow_id,
+        workflow_action(
+            workflow_id,
+            trigger_type,
+            "schedule_nodes",
+            schedule_nodes_config(),
+            Some(job_ids.clone()),
+        ),
+    )
+    .expect("create action")
+    .id
+    .unwrap();
+    manager.initialize(true).expect("initialize");
+    let run_id = manager.get_run_id().expect("run_id");
+    let compute_node_id = create_test_compute_node(config, workflow_id).expect("compute node");
+    (
+        manager,
+        workflow_id,
+        job_ids,
+        action_id,
+        run_id,
+        compute_node_id,
+    )
+}
+
+/// A failed gate that is retried is no longer complete: the action must not fire when the other
+/// gate completes (the old counter counted the failure and kept it after the retry).
+#[rstest]
+fn test_on_jobs_complete_waits_for_retried_gate(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let (_m, workflow_id, jobs, action_id, run_id, cn) = gated_workflow(
+        config,
+        "derived_retried_gate",
+        "on_jobs_complete",
+        &["a", "b"],
+    );
+
+    run_job_to_status(
+        config,
+        workflow_id,
+        jobs[0],
+        run_id,
+        cn,
+        1,
+        JobStatus::Failed,
+    );
+    apis::jobs_api::retry_job(config, jobs[0], run_id, Some(3)).expect("retry a");
+    run_job_to_status(
+        config,
+        workflow_id,
+        jobs[1],
+        run_id,
+        cn,
+        0,
+        JobStatus::Completed,
+    );
+
+    assert!(
+        !action_is_pending(config, workflow_id, action_id),
+        "action must wait while gate a is being retried"
+    );
+    assert_eq!(
+        fetch_action(config, workflow_id, action_id).trigger_count,
+        1
+    );
+}
+
+/// `pending_failed` (awaiting AI classification) is not complete.
+#[rstest]
+fn test_on_jobs_complete_waits_for_pending_failed_gate(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let (_m, workflow_id, jobs, action_id, run_id, cn) = gated_workflow(
+        config,
+        "derived_pending_failed_gate",
+        "on_jobs_complete",
+        &["a"],
+    );
+
+    run_job_to_status(
+        config,
+        workflow_id,
+        jobs[0],
+        run_id,
+        cn,
+        1,
+        JobStatus::PendingFailed,
+    );
+    assert!(!action_is_pending(config, workflow_id, action_id));
+}
+
+/// Claiming an action that has not triggered succeeds and marks it executed: clients before HTTP
+/// API 1.1.0 suppress actions this way, and a 409 would leave the action armed to fire later.
+#[rstest]
+fn test_claim_suppresses_untriggered_action(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let (_m, workflow_id, jobs, action_id, run_id, cn) =
+        gated_workflow(config, "untriggered_claim", "on_jobs_ready", &["a"]);
+
+    apis::jobs_api::manage_status_change(config, jobs[0], JobStatus::Uninitialized, run_id)
+        .expect("reset gate");
+    assert!(!action_is_pending(config, workflow_id, action_id));
+
+    let claim = apis::workflow_actions_api::claim_action(
+        config,
+        workflow_id,
+        action_id,
+        ClaimActionRequest {
+            compute_node_id: Some(cn),
+        },
+    );
+    assert!(claim.is_ok(), "claim of an untriggered action must succeed");
+    assert!(fetch_action(config, workflow_id, action_id).executed);
+}
+
+/// on_jobs_ready counts a gate that already moved past ready (running), so an action created
+/// mid-run still fires.
+#[rstest]
+fn test_on_jobs_ready_counts_running_gate(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let (_m, workflow_id, jobs, action_id, run_id, _cn) =
+        gated_workflow(config, "derived_running_gate", "on_jobs_ready", &["a"]);
+
+    apis::jobs_api::manage_status_change(config, jobs[0], JobStatus::Running, run_id)
+        .expect("set running");
+    assert!(action_is_pending(config, workflow_id, action_id));
+}
+
+/// Create a job that depends on `upstream`.
+fn create_dependent_job(
+    config: &torc::client::Configuration,
+    workflow_id: i64,
+    name: &str,
+    upstream: i64,
+) -> i64 {
+    let mut job = JobModel::new(workflow_id, name.to_string(), "echo".to_string());
+    job.depends_on_job_ids = Some(vec![upstream]);
+    apis::jobs_api::create_job(config, job)
+        .expect("create dependent job")
+        .id
+        .unwrap()
+}
+
+/// Create an `on_jobs_ready` schedule_nodes action gated on `gates`, initialize, and return
+/// (action_id, run_id, compute_node_id).
+fn on_jobs_ready_action(
+    config: &torc::client::Configuration,
+    workflow: torc::models::WorkflowModel,
+    gates: Vec<i64>,
+) -> (i64, i64, i64) {
+    let workflow_id = workflow.id.unwrap();
+    let action = apis::workflow_actions_api::create_workflow_action(
+        config,
+        workflow_id,
+        workflow_action(
+            workflow_id,
+            "on_jobs_ready",
+            "schedule_nodes",
+            schedule_nodes_config(),
+            Some(gates),
+        ),
+    )
+    .expect("create action");
+    let manager = WorkflowManager::new(
+        config.clone(),
+        TorcConfig::load().unwrap_or_default(),
+        workflow,
+    );
+    manager.initialize(true).expect("initialize");
+    let run_id = manager.get_run_id().expect("run_id");
+    let compute_node_id = create_test_compute_node(config, workflow_id).expect("compute node");
+    (action.id.unwrap(), run_id, compute_node_id)
+}
+
+/// A gate canceled because its blocking job failed (cancel_on_blocking_job_failure, the default)
+/// does not hold back an on_jobs_ready action whose other gates are ready.
+#[rstest]
+fn test_on_jobs_ready_fires_when_some_gates_canceled(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let workflow = create_test_workflow(config, "on_jobs_ready_some_canceled");
+    let workflow_id = workflow.id.unwrap();
+    let upstream = create_test_job(config, workflow_id, "upstream")
+        .unwrap()
+        .id
+        .unwrap();
+    let canceled_gate = create_dependent_job(config, workflow_id, "canceled_gate", upstream);
+    let ready_gate = create_test_job(config, workflow_id, "ready_gate")
+        .unwrap()
+        .id
+        .unwrap();
+    let (action_id, run_id, compute_node_id) =
+        on_jobs_ready_action(config, workflow, vec![canceled_gate, ready_gate]);
+    assert!(!action_is_pending(config, workflow_id, action_id));
+
+    run_job_to_status(
+        config,
+        workflow_id,
+        upstream,
+        run_id,
+        compute_node_id,
+        1,
+        JobStatus::Failed,
+    );
+    wait_for_job_status(config, canceled_gate, JobStatus::Canceled);
+    assert!(action_is_pending(config, workflow_id, action_id));
+}
+
+/// An on_jobs_ready action whose gates were all canceled has nothing to run and never fires.
+#[rstest]
+fn test_on_jobs_ready_does_not_fire_when_all_gates_canceled(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let workflow = create_test_workflow(config, "on_jobs_ready_all_canceled");
+    let workflow_id = workflow.id.unwrap();
+    let upstream = create_test_job(config, workflow_id, "upstream")
+        .unwrap()
+        .id
+        .unwrap();
+    let gate = create_dependent_job(config, workflow_id, "gate", upstream);
+    let (action_id, run_id, compute_node_id) = on_jobs_ready_action(config, workflow, vec![gate]);
+
+    run_job_to_status(
+        config,
+        workflow_id,
+        upstream,
+        run_id,
+        compute_node_id,
+        1,
+        JobStatus::Failed,
+    );
+    wait_for_job_status(config, gate, JobStatus::Canceled);
+    assert!(!action_is_pending(config, workflow_id, action_id));
+}
+
+/// on_jobs_complete follows on_jobs_ready: gates canceled because a blocking job failed do not
+/// hold the action back, but an action whose gates were all canceled never fires (nothing ran).
+#[rstest]
+fn test_on_jobs_complete_with_canceled_gates(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let workflow = create_test_workflow(config, "on_jobs_complete_canceled_gates");
+    let workflow_id = workflow.id.unwrap();
+    let upstream = create_test_job(config, workflow_id, "upstream")
+        .unwrap()
+        .id
+        .unwrap();
+    let canceled_a = create_dependent_job(config, workflow_id, "canceled_a", upstream);
+    let canceled_b = create_dependent_job(config, workflow_id, "canceled_b", upstream);
+    let independent = create_test_job(config, workflow_id, "independent")
+        .unwrap()
+        .id
+        .unwrap();
+    let create = |gates: Vec<i64>| {
+        apis::workflow_actions_api::create_workflow_action(
+            config,
+            workflow_id,
+            workflow_action(
+                workflow_id,
+                "on_jobs_complete",
+                "run_commands",
+                json!({"commands": ["echo done"]}),
+                Some(gates),
+            ),
+        )
+        .expect("create action")
+        .id
+        .unwrap()
+    };
+    let all_canceled = create(vec![canceled_a, canceled_b]);
+    let some_canceled = create(vec![canceled_a, independent]);
+    let manager = WorkflowManager::new(
+        config.clone(),
+        TorcConfig::load().unwrap_or_default(),
+        workflow,
+    );
+    manager.initialize(true).expect("initialize");
+    let run_id = manager.get_run_id().expect("run_id");
+    let compute_node_id = create_test_compute_node(config, workflow_id).expect("compute node");
+
+    run_job_to_status(
+        config,
+        workflow_id,
+        upstream,
+        run_id,
+        compute_node_id,
+        1,
+        JobStatus::Failed,
+    );
+    wait_for_job_status(config, canceled_a, JobStatus::Canceled);
+    wait_for_job_status(config, canceled_b, JobStatus::Canceled);
+    assert!(!action_is_pending(config, workflow_id, all_canceled));
+    assert!(!action_looks_triggered(config, workflow_id, all_canceled));
+    // Still waiting on the gate that can run.
+    assert!(!action_is_pending(config, workflow_id, some_canceled));
+
+    run_job_to_status(
+        config,
+        workflow_id,
+        independent,
+        run_id,
+        compute_node_id,
+        0,
+        JobStatus::Completed,
+    );
+    assert!(action_is_pending(config, workflow_id, some_canceled));
+    assert!(!action_is_pending(config, workflow_id, all_canceled));
+}
+
+/// Deleting a gate job that does not satisfy the trigger removes it from the action's gates, so
+/// the remaining gates can still fire it. Only uninitialized jobs can be deleted, so the
+/// unsatisfied gate is a job added after initialization.
+#[rstest]
+fn test_deleted_unsatisfied_gate_does_not_wedge_action(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let workflow = create_test_workflow(config, "deleted_gate_job");
+    let workflow_id = workflow.id.unwrap();
+    let ready_gate = create_test_job(config, workflow_id, "ready_gate")
+        .unwrap()
+        .id
+        .unwrap();
+    WorkflowManager::new(
+        config.clone(),
+        TorcConfig::load().unwrap_or_default(),
+        workflow,
+    )
+    .initialize(true)
+    .expect("initialize");
+    let late_gate = create_test_job(config, workflow_id, "late_gate")
+        .unwrap()
+        .id
+        .unwrap();
+    let action_id = apis::workflow_actions_api::create_workflow_action(
+        config,
+        workflow_id,
+        workflow_action(
+            workflow_id,
+            "on_jobs_ready",
+            "schedule_nodes",
+            schedule_nodes_config(),
+            Some(vec![late_gate, ready_gate]),
+        ),
+    )
+    .expect("create action")
+    .id
+    .unwrap();
+    assert!(!action_is_pending(config, workflow_id, action_id));
+
+    apis::jobs_api::delete_job(config, late_gate).expect("delete gate job");
+    assert!(action_is_pending(config, workflow_id, action_id));
+}
+
+/// Whether clients see the action as triggered (`trigger_count >= required_triggers`). It must
+/// agree with the server's pending list, or a job runner waits on an action that never fires.
+fn action_looks_triggered(
+    config: &torc::client::Configuration,
+    workflow_id: i64,
+    action_id: i64,
+) -> bool {
+    let action = apis::workflow_actions_api::get_workflow_actions(config, workflow_id)
+        .expect("get actions")
+        .into_iter()
+        .find(|a| a.id == Some(action_id))
+        .expect("action exists");
+    action.trigger_count >= action.required_triggers
+}
+
+/// An on_jobs_ready action whose gates were all canceled must not look triggered to clients.
+#[rstest]
+fn test_all_canceled_gates_do_not_look_triggered(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let workflow = create_test_workflow(config, "all_canceled_trigger_count");
+    let workflow_id = workflow.id.unwrap();
+    let upstream = create_test_job(config, workflow_id, "upstream")
+        .unwrap()
+        .id
+        .unwrap();
+    let gate = create_dependent_job(config, workflow_id, "gate", upstream);
+    let (action_id, run_id, compute_node_id) = on_jobs_ready_action(config, workflow, vec![gate]);
+
+    run_job_to_status(
+        config,
+        workflow_id,
+        upstream,
+        run_id,
+        compute_node_id,
+        1,
+        JobStatus::Failed,
+    );
+    wait_for_job_status(config, gate, JobStatus::Canceled);
+    assert!(!action_is_pending(config, workflow_id, action_id));
+    assert!(!action_looks_triggered(config, workflow_id, action_id));
+}
+
+/// Canceling a workflow cancels its running gate jobs but must not fire job-gated actions. Worker
+/// teardown (on_worker_complete) still runs.
+#[rstest]
+#[case("on_jobs_complete")]
+#[case("on_jobs_ready")]
+fn test_canceled_workflow_does_not_fire_job_gated_action(
+    start_server: &ServerProcess,
+    #[case] trigger_type: &str,
+) {
+    let config = &start_server.config;
+    let (manager, workflow_id, jobs, action_id, run_id, _cn) =
+        gated_workflow(config, "canceled_workflow_gate", trigger_type, &["a"]);
+    let teardown_id = apis::workflow_actions_api::create_workflow_action(
+        config,
+        workflow_id,
+        workflow_action(
+            workflow_id,
+            "on_worker_complete",
+            "run_commands",
+            json!({"commands": ["echo teardown"]}),
+            None,
+        ),
+    )
+    .expect("create teardown action")
+    .id
+    .unwrap();
+    if trigger_type == "on_jobs_complete" {
+        apis::jobs_api::manage_status_change(config, jobs[0], JobStatus::Running, run_id)
+            .expect("set running");
+    } else {
+        // A ready gate stays ready across a cancel, so only the canceled flag holds this back.
+        assert!(action_is_pending(config, workflow_id, action_id));
+    }
+
+    apis::workflows_api::cancel_workflow(config, workflow_id).expect("cancel workflow");
+    assert!(!action_is_pending(config, workflow_id, action_id));
+    assert!(!action_looks_triggered(config, workflow_id, action_id));
+    if trigger_type == "on_jobs_complete" {
+        wait_for_job_status(config, jobs[0], JobStatus::Canceled);
+    }
+
+    // Reinitializing clears the cancel and arms event triggers; cancel again to check teardown.
+    manager.reinitialize(true, false).expect("reinitialize");
+    apis::workflows_api::cancel_workflow(config, workflow_id).expect("cancel workflow again");
+    assert!(action_is_pending(config, workflow_id, teardown_id));
+}
+
+/// Deleting every gate of an on_jobs_complete action leaves nothing to wait on: it never fires.
+#[rstest]
+fn test_on_jobs_complete_does_not_fire_when_all_gates_deleted(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let (_m, workflow_id, jobs, action_id, _run_id, _cn) =
+        gated_workflow(config, "all_deleted_gates", "on_jobs_complete", &["a", "b"]);
+    // Only uninitialized jobs can be deleted.
+    apis::workflows_api::reset_job_status(config, workflow_id, None, None, None)
+        .expect("reset job status");
+    for job_id in &jobs {
+        apis::jobs_api::delete_job(config, *job_id).expect("delete gate job");
+    }
+    assert!(!action_is_pending(config, workflow_id, action_id));
+    assert!(!action_looks_triggered(config, workflow_id, action_id));
+}
+
+#[rstest]
+fn test_create_job_gated_action_rejects_empty_job_ids(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let workflow = create_test_workflow(config, "test_empty_gate_ids");
+    let workflow_id = workflow.id.unwrap();
+    let action = workflow_action(
+        workflow_id,
+        "on_jobs_complete",
+        "run_commands",
+        json!({"commands": ["echo done"]}),
+        Some(vec![]),
+    );
+    let result = apis::workflow_actions_api::create_workflow_action(config, workflow_id, action);
+    assert!(result.is_err(), "empty job_ids should be rejected");
+}
+
+#[rstest]
+fn test_create_job_gated_action_rejects_foreign_job_ids(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let workflow = create_test_workflow(config, "test_foreign_gate_ids");
+    let workflow_id = workflow.id.unwrap();
+    let other = create_test_workflow(config, "test_foreign_gate_ids_other");
+    let own_job = create_test_job(config, workflow_id, "own")
+        .unwrap()
+        .id
+        .unwrap();
+    let foreign_job = create_test_job(config, other.id.unwrap(), "foreign")
+        .unwrap()
+        .id
+        .unwrap();
+    let action = |ids| {
+        workflow_action(
+            workflow_id,
+            "on_jobs_ready",
+            "run_commands",
+            json!({"commands": ["echo ready"]}),
+            Some(ids),
+        )
+    };
+    let result = apis::workflow_actions_api::create_workflow_action(
+        config,
+        workflow_id,
+        action(vec![own_job, foreign_job]),
+    );
+    assert!(
+        result.is_err(),
+        "job ids from another workflow should be rejected"
+    );
+    // Duplicates of a valid id are rejected.
+    assert_422(apis::workflow_actions_api::create_workflow_action(
+        config,
+        workflow_id,
+        action(vec![own_job, own_job]),
+    ));
+}
+
+#[cfg(feature = "server-bin")]
+#[rstest]
+fn test_delete_workflow_removes_action_gate_rows(start_server: &ServerProcess) {
+    use sqlx::{Connection, SqliteConnection};
+
+    let config = &start_server.config;
+    let workflow = create_test_workflow(config, "test_delete_gate_rows");
+    let workflow_id = workflow.id.unwrap();
+    let job_ids: Vec<i64> = (0..3)
+        .map(|i| {
+            create_test_job(config, workflow_id, &format!("job{i}"))
+                .unwrap()
+                .id
+                .unwrap()
+        })
+        .collect();
+    let action_id = apis::workflow_actions_api::create_workflow_action(
+        config,
+        workflow_id,
+        workflow_action(
+            workflow_id,
+            "on_jobs_complete",
+            "run_commands",
+            json!({"commands": ["echo done"]}),
+            Some(job_ids),
+        ),
+    )
+    .unwrap()
+    .id
+    .unwrap();
+    apis::workflows_api::delete_workflow(config, workflow_id).unwrap();
+
+    let url = format!("sqlite://{}", start_server.db_file.path().display());
+    let (links, gates): (i64, i64) = tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let mut conn = SqliteConnection::connect(&url).await.unwrap();
+        let links =
+            sqlx::query_scalar("SELECT COUNT(*) FROM workflow_action_job WHERE action_id = ?")
+                .bind(action_id)
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+        let gates =
+            sqlx::query_scalar("SELECT COUNT(*) FROM workflow_action_gate WHERE action_id = ?")
+                .bind(action_id)
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+        (links, gates)
+    });
+    assert_eq!(
+        (links, gates),
+        (0, 0),
+        "action gate rows must not outlive the workflow"
+    );
+}
+
+/// Creating an action on already-satisfied gates reports the same progress as reading it.
+#[rstest]
+fn test_create_action_returns_derived_trigger_state(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let (_m, workflow_id, jobs, _, _, _) = gated_workflow(
+        config,
+        "create_returns_derived",
+        "on_jobs_ready",
+        &["a", "b"],
+    );
+    let created = apis::workflow_actions_api::create_workflow_action(
+        config,
+        workflow_id,
+        workflow_action(
+            workflow_id,
+            "on_jobs_ready",
+            "run_commands",
+            json!({"commands": ["echo ready"]}),
+            Some(jobs),
+        ),
+    )
+    .expect("create action");
+    assert_eq!((created.trigger_count, created.required_triggers), (2, 2));
+    assert_eq!(
+        created,
+        fetch_action(config, workflow_id, created.id.unwrap())
+    );
+}
+
+/// Deleting resource requirements cascades to their jobs, which leave their actions' gates.
+#[rstest]
+fn test_delete_resource_requirements_prunes_gates(
+    start_server: &ServerProcess,
+    #[values(false, true)] delete_all: bool,
+) {
+    let config = &start_server.config;
+    let workflow = create_test_workflow(config, "delete_rr_prunes_gates");
+    let workflow_id = workflow.id.unwrap();
+    let rr_id = common::create_test_resource_requirements(
+        config,
+        workflow_id,
+        "doomed",
+        1,
+        0,
+        1,
+        "1g",
+        "PT1M",
+    )
+    .id
+    .unwrap();
+    let mut doomed = JobModel::new(workflow_id, "doomed".to_string(), "echo".to_string());
+    doomed.resource_requirements_id = Some(rr_id);
+    let doomed_id = apis::jobs_api::create_job(config, doomed)
+        .unwrap()
+        .id
+        .unwrap();
+    // A job with no explicit requirements gets the workflow's default, which delete-all removes.
+    let keep_id = create_test_job(config, workflow_id, "keep")
+        .unwrap()
+        .id
+        .unwrap();
+    let action_id = apis::workflow_actions_api::create_workflow_action(
+        config,
+        workflow_id,
+        workflow_action(
+            workflow_id,
+            "on_jobs_complete",
+            "run_commands",
+            json!({"commands": ["echo done"]}),
+            Some(vec![doomed_id, keep_id]),
+        ),
+    )
+    .unwrap()
+    .id
+    .unwrap();
+
+    if delete_all {
+        apis::resource_requirements_api::delete_resource_requirements(config, workflow_id)
+            .expect("delete all resource requirements");
+    } else {
+        apis::resource_requirements_api::delete_resource_requirement(config, rr_id)
+            .expect("delete resource requirements");
+    }
+
+    let survivors: Vec<i64> = [doomed_id, keep_id]
+        .into_iter()
+        .filter(|id| apis::jobs_api::get_job(config, *id).is_ok())
+        .collect();
+    assert!(!survivors.contains(&doomed_id));
+    let action = fetch_action(config, workflow_id, action_id);
+    assert_eq!(action.required_triggers, survivors.len().max(1) as i64);
+    assert_eq!(action.job_ids, Some(survivors));
+}
+
+fn assert_422<T: std::fmt::Debug, E: std::fmt::Debug>(result: Result<T, apis::Error<E>>) {
+    match result {
+        Err(apis::Error::ResponseError(ref r)) => assert_eq!(r.status, 422, "{:?}", r.content),
+        other => panic!("Expected 422 ResponseError, got {:?}", other),
+    }
+}
+
+/// Job-gated action validation and gate-job deletion.
+#[rstest]
+fn test_job_gated_action_gates_validation_disabled_and_delete(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let workflow = create_test_workflow(config, "action_gate_edge_cases");
+    let workflow_id = workflow.id.unwrap();
+    let a = create_test_job(config, workflow_id, "a").unwrap();
+    let b = create_test_job(config, workflow_id, "b").unwrap();
+    let c = create_test_job(config, workflow_id, "c").unwrap();
+    let (a_id, b_id, c_id) = (a.id.unwrap(), b.id.unwrap(), c.id.unwrap());
+    let create = |job_ids| {
+        apis::workflow_actions_api::create_workflow_action(
+            config,
+            workflow_id,
+            workflow_action(
+                workflow_id,
+                "on_jobs_complete",
+                "schedule_nodes",
+                schedule_nodes_config(),
+                job_ids,
+            ),
+        )
+    };
+
+    // Missing and duplicate gate lists are rejected.
+    assert_422(create(None));
+    assert_422(create(Some(vec![a_id, a_id])));
+
+    let action_id = create(Some(vec![a_id, b_id])).unwrap().id.unwrap();
+
+    // Deleting a gate job removes it from job_ids and required_triggers.
+    apis::jobs_api::delete_job(config, b_id).unwrap();
+    let action = fetch_action(config, workflow_id, action_id);
+    assert_eq!(action.job_ids, Some(vec![a_id]));
+    assert_eq!(action.required_triggers, 1);
+    assert!(!action_is_pending(config, workflow_id, action_id));
+
+    // With every gate deleted, job_ids is empty and the action never looks triggered.
+    apis::jobs_api::delete_job(config, a_id).unwrap();
+    let action = fetch_action(config, workflow_id, action_id);
+    assert_eq!(action.job_ids, Some(vec![]));
+    assert_eq!(action.required_triggers, 1);
+    assert_eq!(action.trigger_count, 0);
+    assert!(!action_is_pending(config, workflow_id, action_id));
+
+    // Deleting all of a workflow's jobs prunes every gate too.
+    let other_id = create(Some(vec![c_id])).unwrap().id.unwrap();
+    apis::jobs_api::delete_jobs(config, workflow_id).unwrap();
+    assert_eq!(
+        fetch_action(config, workflow_id, other_id).job_ids,
+        Some(vec![])
+    );
 }
