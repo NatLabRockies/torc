@@ -185,6 +185,25 @@ macro_rules! concat_select {
     };
 }
 
+/// Read one action with its derived trigger state.
+pub async fn read_action(
+    conn: &mut sqlx::SqliteConnection,
+    workflow_id: i64,
+    action_id: i64,
+) -> Result<Option<models::WorkflowActionModel>, ApiError> {
+    let row = sqlx::query(concat_select!(
+        "FROM workflow_action a WHERE a.id = ? AND a.workflow_id = ?"
+    ))
+    .bind(action_id)
+    .bind(workflow_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| database_error_with_msg(e, "Failed to fetch workflow action"))?;
+    row.map(|r| action_from_row(&r))
+        .transpose()
+        .map_err(ApiError)
+}
+
 /// Build a [`models::WorkflowActionModel`] from a `workflow_action` row that selected every column.
 fn action_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<models::WorkflowActionModel, String> {
     let action_config_str: String = row.get("action_config");
@@ -525,14 +544,15 @@ where
             Ok(result) => {
                 let id = result.last_insert_rowid();
                 link_action_gates(&mut tx, id).await?;
+                let action = read_action(&mut tx, workflow_id, id)
+                    .await?
+                    .ok_or_else(|| ApiError(format!("Created action {} not found", id)))?;
                 tx.commit()
                     .await
                     .map_err(|e| database_error_with_msg(e, "Failed to commit workflow action"))?;
                 debug!("Created workflow action with id={}", id);
 
-                body.id = Some(id);
-
-                Ok(CreateWorkflowActionResponse::SuccessfulResponse(body))
+                Ok(CreateWorkflowActionResponse::SuccessfulResponse(action))
             }
             Err(e) => {
                 error!("Failed to create workflow action: {}", e);
@@ -1144,17 +1164,13 @@ impl WorkflowActionsApiImpl {
         workflow_id: i64,
         action_id: i64,
     ) -> Result<Option<models::WorkflowActionModel>, ApiError> {
-        let row = sqlx::query(concat_select!(
-            "FROM workflow_action a WHERE a.id = ? AND a.workflow_id = ?"
-        ))
-        .bind(action_id)
-        .bind(workflow_id)
-        .fetch_optional(self.context.pool.as_ref())
-        .await
-        .map_err(|e| database_error_with_msg(e, "Failed to fetch workflow action"))?;
-        row.map(|r| action_from_row(&r))
-            .transpose()
-            .map_err(ApiError)
+        let mut conn = self
+            .context
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| database_error_with_msg(e, "Failed to acquire connection"))?;
+        read_action(&mut conn, workflow_id, action_id).await
     }
 
     /// Arm this workflow's actions of an event trigger type (`on_workflow_start`,

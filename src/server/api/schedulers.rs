@@ -19,6 +19,7 @@ use crate::server::api_responses::{
 
 use crate::models;
 
+use super::workflow_actions::{link_action_gates, read_action};
 use super::{
     ApiContext, SqlQueryBuilder, begin_immediate, database_error_with_msg,
     database_lock_aware_error, message_error_response, resource_not_found_response,
@@ -1681,10 +1682,7 @@ where
         }
 
         // Recovery actions. link_action_gates records their gates and counts the unsatisfied ones;
-        // `pending` in the response reports the trigger as of this transaction. Every gate job of a
-        // kept action is pending (checked above), and of the pending statuses only ready satisfies
-        // on_jobs_ready.
-        let ready = models::JobStatus::Ready.to_int() as i64;
+        // `pending` in the response reports the trigger as of this transaction.
         for (action, keep) in body.recovery_actions.iter().zip(keep_action) {
             if !keep {
                 continue;
@@ -1692,7 +1690,6 @@ where
             let job_ids = &action.job_ids;
             let scheduler_id = response.scheduler_ids[action.scheduler_index as usize];
             let required = job_ids.len() as i64;
-            let ready_count = job_ids.iter().filter(|id| statuses[id] == ready).count() as i64;
             let config = serde_json::json!({
                 "scheduler_type": "slurm",
                 "scheduler_id": scheduler_id,
@@ -1711,12 +1708,15 @@ where
             .fetch_one(&mut *tx)
             .await
             .map_err(|e| database_error_with_msg(e, "Failed to create recovery action"))?;
-            crate::server::api::workflow_actions::link_action_gates(&mut tx, id).await?;
+            link_action_gates(&mut tx, id).await?;
+            let created = read_action(&mut tx, workflow_id, id)
+                .await?
+                .ok_or_else(|| ApiError(format!("Created action {} not found", id)))?;
             response.actions.push(models::AppliedSchedulerAction {
                 id,
                 scheduler_id,
                 num_allocations: action.num_allocations,
-                pending: ready_count >= required,
+                pending: created.trigger_count >= created.required_triggers,
             });
         }
 

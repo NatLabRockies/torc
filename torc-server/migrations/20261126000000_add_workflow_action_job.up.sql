@@ -15,7 +15,8 @@
 -- - on_jobs_complete also needs at least one workflow_action_job row, so deleting every gate job
 --   does not fire the action (checked at read time in src/server/api/workflow_actions.rs).
 --
--- New tables and triggers only; workflow_action is not changed (see CLAUDE.md migration warning).
+-- New tables and triggers only; the workflow_action schema is not changed (see CLAUDE.md migration
+-- warning).
 
 CREATE TABLE workflow_action_job (
     action_id INTEGER NOT NULL REFERENCES workflow_action(id) ON DELETE CASCADE,
@@ -54,6 +55,11 @@ SELECT a.id, a.trigger_type,
        AND j.status NOT IN (0, 1, 7))
 FROM workflow_action a
 WHERE a.trigger_type IN ('on_jobs_ready', 'on_jobs_complete');
+
+-- Older servers stored required_triggers = 0 for an empty gate list. At 0 the derived trigger_count
+-- (floored at 0) would look triggered to clients although the action never fires.
+UPDATE workflow_action SET required_triggers = 1
+WHERE trigger_type IN ('on_jobs_ready', 'on_jobs_complete') AND required_triggers < 1;
 
 -- Adjust the gating actions' counts by the old/new status difference, in the transaction that
 -- changes the status. The WHEN guard is one index probe, so jobs that gate no action pay almost

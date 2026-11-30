@@ -5262,7 +5262,7 @@ fn test_delete_workflow_removes_action_gate_rows(start_server: &ServerProcess) {
                 .unwrap()
         })
         .collect();
-    apis::workflow_actions_api::create_workflow_action(
+    let action_id = apis::workflow_actions_api::create_workflow_action(
         config,
         workflow_id,
         workflow_action(
@@ -5273,20 +5273,26 @@ fn test_delete_workflow_removes_action_gate_rows(start_server: &ServerProcess) {
             Some(job_ids),
         ),
     )
+    .unwrap()
+    .id
     .unwrap();
     apis::workflows_api::delete_workflow(config, workflow_id).unwrap();
 
     let url = format!("sqlite://{}", start_server.db_file.path().display());
     let (links, gates): (i64, i64) = tokio::runtime::Runtime::new().unwrap().block_on(async {
         let mut conn = SqliteConnection::connect(&url).await.unwrap();
-        let links = sqlx::query_scalar("SELECT COUNT(*) FROM workflow_action_job")
-            .fetch_one(&mut conn)
-            .await
-            .unwrap();
-        let gates = sqlx::query_scalar("SELECT COUNT(*) FROM workflow_action_gate")
-            .fetch_one(&mut conn)
-            .await
-            .unwrap();
+        let links =
+            sqlx::query_scalar("SELECT COUNT(*) FROM workflow_action_job WHERE action_id = ?")
+                .bind(action_id)
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+        let gates =
+            sqlx::query_scalar("SELECT COUNT(*) FROM workflow_action_gate WHERE action_id = ?")
+                .bind(action_id)
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
         (links, gates)
     });
     assert_eq!(
@@ -5294,6 +5300,100 @@ fn test_delete_workflow_removes_action_gate_rows(start_server: &ServerProcess) {
         (0, 0),
         "action gate rows must not outlive the workflow"
     );
+}
+
+/// Creating an action on already-satisfied gates reports the same progress as reading it.
+#[rstest]
+fn test_create_action_returns_derived_trigger_state(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let (_m, workflow_id, jobs, _, _, _) = gated_workflow(
+        config,
+        "create_returns_derived",
+        "on_jobs_ready",
+        &["a", "b"],
+    );
+    let created = apis::workflow_actions_api::create_workflow_action(
+        config,
+        workflow_id,
+        workflow_action(
+            workflow_id,
+            "on_jobs_ready",
+            "run_commands",
+            json!({"commands": ["echo ready"]}),
+            Some(jobs),
+        ),
+    )
+    .expect("create action");
+    assert_eq!((created.trigger_count, created.required_triggers), (2, 2));
+    assert_eq!(
+        created,
+        fetch_action(config, workflow_id, created.id.unwrap())
+    );
+}
+
+/// Deleting resource requirements cascades to their jobs, which leave their actions' gates.
+#[rstest]
+fn test_delete_resource_requirements_prunes_gates(
+    start_server: &ServerProcess,
+    #[values(false, true)] delete_all: bool,
+) {
+    let config = &start_server.config;
+    let workflow = create_test_workflow(config, "delete_rr_prunes_gates");
+    let workflow_id = workflow.id.unwrap();
+    let rr_id = common::create_test_resource_requirements(
+        config,
+        workflow_id,
+        "doomed",
+        1,
+        0,
+        1,
+        "1g",
+        "PT1M",
+    )
+    .id
+    .unwrap();
+    let mut doomed = JobModel::new(workflow_id, "doomed".to_string(), "echo".to_string());
+    doomed.resource_requirements_id = Some(rr_id);
+    let doomed_id = apis::jobs_api::create_job(config, doomed)
+        .unwrap()
+        .id
+        .unwrap();
+    // A job with no explicit requirements gets the workflow's default, which delete-all removes.
+    let keep_id = create_test_job(config, workflow_id, "keep")
+        .unwrap()
+        .id
+        .unwrap();
+    let action_id = apis::workflow_actions_api::create_workflow_action(
+        config,
+        workflow_id,
+        workflow_action(
+            workflow_id,
+            "on_jobs_complete",
+            "run_commands",
+            json!({"commands": ["echo done"]}),
+            Some(vec![doomed_id, keep_id]),
+        ),
+    )
+    .unwrap()
+    .id
+    .unwrap();
+
+    if delete_all {
+        apis::resource_requirements_api::delete_resource_requirements(config, workflow_id)
+            .expect("delete all resource requirements");
+    } else {
+        apis::resource_requirements_api::delete_resource_requirement(config, rr_id)
+            .expect("delete resource requirements");
+    }
+
+    let survivors: Vec<i64> = [doomed_id, keep_id]
+        .into_iter()
+        .filter(|id| apis::jobs_api::get_job(config, *id).is_ok())
+        .collect();
+    assert!(!survivors.contains(&doomed_id));
+    let action = fetch_action(config, workflow_id, action_id);
+    assert_eq!(action.required_triggers, survivors.len().max(1) as i64);
+    assert_eq!(action.job_ids, Some(survivors));
 }
 
 fn assert_422<T: std::fmt::Debug, E: std::fmt::Debug>(result: Result<T, apis::Error<E>>) {
