@@ -366,7 +366,6 @@ bash sync_openapi.sh clients --use-rust-spec
 <ul>
 <li>Rust client: <code>src/client/apis/</code></li>
 <li>Python client: <code>python_client/src/torc/openapi_client/</code></li>
-<li>Julia client: <code>julia_client/Torc/src/api/</code></li>
 </ul>
 <p><code>clients --use-rust-spec</code> uses the current <code>api/openapi.codegen.yaml</code>. Run <code>emit</code> first so the
 generated clients reflect the latest Rust-owned contract, and <code>check</code> to verify the checked-in
@@ -390,9 +389,6 @@ cargo nextest run --all-features
 
 # Python
 cd python_client &amp;&amp; pytest
-
-# Julia
-julia --project=julia_client/Torc -e "import Pkg; Pkg.test()"
 </code></pre>
 </li>
 </ol>
@@ -409,7 +405,7 @@ The following table shows where features should be implemented:</p>
 <div class="table-wrapper"><table><thead><tr><th>Interface</th><th>Location</th><th>Primary Use Case</th></tr></thead><tbody>
 <tr><td>CLI</td><td><code>src/client/commands/</code></td><td>Command-line automation, scripting</td></tr>
 <tr><td>HTTP API</td><td><code>src/openapi_spec.rs</code>, <code>src/server/live_router.rs</code>, <code>src/models.rs</code></td><td>Rust-owned API contract source</td></tr>
-<tr><td>OpenAPI artifact</td><td><code>api/openapi.yaml</code></td><td>Checked-in emitted contract for Python/Julia integration, external tools</td></tr>
+<tr><td>OpenAPI artifact</td><td><code>api/openapi.yaml</code></td><td>Checked-in emitted contract for Python integration, external tools</td></tr>
 <tr><td>Dashboard</td><td><code>torc-dash/src/</code></td><td>Web-based monitoring and management</td></tr>
 <tr><td>TUI</td><td><code>src/tui/</code></td><td>Interactive terminal monitoring</td></tr>
 <tr><td>MCP Server</td><td><code>torc-mcp-server/src/</code></td><td>AI assistant integration</td></tr>
@@ -454,9 +450,9 @@ pub fn handle_feature_commands(
 <li>Include pagination support via <code>--offset</code> and <code>--limit</code> flags</li>
 <li>Provide helpful error messages with context</li>
 </ul>
-<h3 id="http-api-pythonjulia"><a class="header" href="#http-api-pythonjulia">HTTP API (Python/Julia)</a></h3>
-<p>After updating the Rust-owned API contract and promoting the emitted spec, the Python and Julia
-clients are auto-generated. Ensure:</p>
+<h3 id="http-api-python"><a class="header" href="#http-api-python">HTTP API (Python)</a></h3>
+<p>After updating the Rust-owned API contract and promoting the emitted spec, the Python client is
+auto-generated. Ensure:</p>
 <ol>
 <li>All new endpoints have proper request/response schemas</li>
 <li>Query parameters are documented</li>

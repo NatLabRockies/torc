@@ -196,7 +196,7 @@
 <li>The Rust client used by the CLI/TUI/dashboard is generated into <code>src/client/apis/</code> using
 checked-in OpenAPI Generator template overrides so it matches Torc's canonical model layer and
 client conventions.</li>
-<li>The Python and Julia clients are generated from the checked-in OpenAPI artifact.</li>
+<li>The Python client is generated from the checked-in OpenAPI artifact.</li>
 </ul>
 <h2 id="source-of-truth"><a class="header" href="#source-of-truth">Source Of Truth</a></h2>
 <p>The main ownership layers are:</p>
@@ -329,13 +329,13 @@ is discarded. The repo keeps exactly one canonical Rust API model surface in <co
 <li><code>src/client/apis/system_api.rs</code></li>
 </ul>
 <p>The rest of the Rust codebase now calls those grouped generated modules directly.</p>
-<h2 id="python-and-julia-client-creation"><a class="header" href="#python-and-julia-client-creation">Python And Julia Client Creation</a></h2>
-<p>The Python and Julia clients are generated from <code>api/openapi.yaml</code>.</p>
+<h2 id="python-client-creation"><a class="header" href="#python-client-creation">Python Client Creation</a></h2>
+<p>The Python client is generated from <code>api/openapi.yaml</code>.</p>
 <p>Relevant files:</p>
 <ul>
 <li><code>api/regenerate_clients.sh</code>
 <ul>
-<li>Regenerates the Rust, Python, and Julia clients from the selected spec.</li>
+<li>Regenerates the Rust and Python clients from the selected spec.</li>
 </ul>
 </li>
 <li><code>api/sync_openapi.sh</code>
@@ -349,12 +349,6 @@ is discarded. The repo keeps exactly one canonical Rust API model surface in <co
 <li>Python:
 <ul>
 <li><code>python_client/src/torc/openapi_client/</code></li>
-</ul>
-</li>
-<li>Julia:
-<ul>
-<li><code>julia_client/Torc/src/api/</code></li>
-<li><code>julia_client/julia_client/docs/</code></li>
 </ul>
 </li>
 </ul>
@@ -374,11 +368,11 @@ APIs.</p>
 <p>Promote the Rust-emitted spec into <code>api/openapi.yaml</code>:</p>
 <pre><code class="language-bash">bash api/sync_openapi.sh promote
 </code></pre>
-<p>Regenerate Rust, Python, and Julia clients:</p>
+<p>Regenerate Rust and Python clients:</p>
 <pre><code class="language-bash">bash api/sync_openapi.sh clients
 </code></pre>
 <p>This regenerates the Rust client from the selected spec using the checked-in template overrides,
-then regenerates the Python and Julia clients from the same spec.</p>
+then regenerates the Python client from the same spec.</p>
 <p>To iterate on clients against the Rust-emitted contract before promotion:</p>
 <pre><code class="language-bash">bash api/sync_openapi.sh emit
 bash api/sync_openapi.sh check

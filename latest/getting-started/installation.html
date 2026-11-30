@@ -378,21 +378,6 @@ your path (e.g., <code>~/.local/bin/</code>).</p>
 <pre><code class="language-bash">pip install torc-client
 </code></pre>
 <p>The <code>pytorc</code> command will be available after installation.</p>
-<h2 id="julia-client"><a class="header" href="#julia-client">Julia Client</a></h2>
-<p>The Julia client provides programmatic workflow management for Julia users.</p>
-<h3 id="prerequisites-2"><a class="header" href="#prerequisites-2">Prerequisites</a></h3>
-<ul>
-<li>Julia 1.10 or later</li>
-</ul>
-<h3 id="installation-2"><a class="header" href="#installation-2">Installation</a></h3>
-<p>Since the package is not yet registered in the Julia General registry, install it directly from
-GitHub:</p>
-<pre><code class="language-julia">using Pkg
-Pkg.add(url="https://github.com/NatLabRockies/torc.git", subdir="julia_client/Torc")
-</code></pre>
-<p>Then use it in your code:</p>
-<pre><code class="language-julia">using Torc
-</code></pre>
 <h2 id="for-developers"><a class="header" href="#for-developers">For Developers</a></h2>
 <p>Install <code>cargo-nextest</code> before running the Rust test suite:</p>
 <pre><code class="language-bash">cargo install cargo-nextest

@@ -216,7 +216,6 @@ interfaces, while external clients communicate directly with the HTTP API.</p>
         DASH_FE[&quot;Dashboard Frontend&lt;br/&gt;(JavaScript)&quot;]
         MCP[&quot;MCP Server&lt;br/&gt;(torc-mcp-server)&quot;]
         PY[&quot;Python Client&quot;]
-        JL[&quot;Julia Client&quot;]
     end
 
     subgraph lib[&quot;Rust Client Library&quot;]
@@ -237,7 +236,6 @@ interfaces, while external clients communicate directly with the HTTP API.</p>
     MCP --&gt; API
     DASH_FE --&gt; HTTP
     PY --&gt; HTTP
-    JL --&gt; HTTP
     API --&gt; HTTP
     HTTP --&gt; DB
 
@@ -247,7 +245,6 @@ interfaces, while external clients communicate directly with the HTTP API.</p>
     style DASH_FE fill:#17a2b8,color:#fff
     style MCP fill:#6f42c1,color:#fff
     style PY fill:#ffc107,color:#000
-    style JL fill:#ffc107,color:#000
     style API fill:#4a9eff,color:#fff
     style CMD fill:#4a9eff,color:#fff
     style HTTP fill:#28a745,color:#fff
@@ -260,8 +257,8 @@ other Rust interfaces can reuse.</li>
 <li><strong>Shared Rust client library</strong>: The TUI, Dashboard backend, and MCP server all use the generated
 Rust API client (<code>src/client/apis/</code>) as the CLI does. This client library makes HTTP requests to
 the torc-server.</li>
-<li><strong>Direct HTTP access</strong>: The TUI, Dashboard JavaScript frontend, Python client, and Julia client
-also communicate directly with the HTTP API for certain operations.</li>
+<li><strong>Direct HTTP access</strong>: The TUI, Dashboard JavaScript frontend, and Python client also communicate
+directly with the HTTP API for certain operations.</li>
 </ul>
 <h2 id="interface-implementations"><a class="header" href="#interface-implementations">Interface Implementations</a></h2>
 <h3 id="cli-command-line-interface"><a class="header" href="#cli-command-line-interface">CLI (Command Line Interface)</a></h3>
@@ -435,9 +432,9 @@ status, run workflow) rather than exposing every API endpoint.</p>
     ]))
 }
 <span class="boring">}</span></code></pre></pre>
-<h3 id="pythonjulia-api-clients"><a class="header" href="#pythonjulia-api-clients">Python/Julia API Clients</a></h3>
-<p><strong>Location</strong>: Generated in <code>python_client/</code> and <code>julia_client/</code></p>
-<p><strong>Design Pattern</strong>: OpenAPI-generated clients with language-idiomatic wrappers</p>
+<h3 id="python-api-client"><a class="header" href="#python-api-client">Python API Client</a></h3>
+<p><strong>Location</strong>: Generated in <code>python_client/</code></p>
+<p><strong>Design Pattern</strong>: OpenAPI-generated client with language-idiomatic wrappers</p>
 <p><strong>Key Design Decisions</strong>:</p>
 <ol>
 <li>
@@ -459,8 +456,8 @@ bash sync_openapi.sh emit
 bash sync_openapi.sh check
 bash sync_openapi.sh clients --use-rust-spec
 </code></pre>
-<p>This workflow regenerates the Rust, Python, and Julia clients from <code>api/openapi.codegen.yaml</code>. Run
-<code>emit</code> first to refresh that file from the Rust-owned scaffold, and <code>check</code> to verify the checked-in
+<p>This workflow regenerates the Rust and Python clients from <code>api/openapi.codegen.yaml</code>. Run <code>emit</code>
+first to refresh that file from the Rust-owned scaffold, and <code>check</code> to verify the checked-in
 artifacts still match. When the emitted spec should replace the checked-in artifact, run:</p>
 <pre><code class="language-bash">cd api
 bash sync_openapi.sh all --promote
@@ -486,7 +483,7 @@ bash sync_openapi.sh all --promote
 <ul>
 <li>HTTP/JSON is more debuggable and accessible</li>
 <li>Browser-based dashboard would need a proxy anyway</li>
-<li>Python/Julia clients benefit from REST's simplicity</li>
+<li>Python client benefits from REST's simplicity</li>
 </ul>
 <h2 id="implementation-guidelines"><a class="header" href="#implementation-guidelines">Implementation Guidelines</a></h2>
 <p>When adding a new feature that should be exposed to users:</p>

@@ -289,7 +289,7 @@ monitoring</li>
 GitHub Copilot to manage workflows through natural language. <em>"Create a workflow with 10 parallel
 jobs"</em> or <em>"Why did job 5 fail?"</em></li>
 <li><strong>Spec Files</strong> — YAML, KDL, or JSON5 files for version-controlled workflow definitions</li>
-<li><strong>Python/Julia APIs</strong> — Libraries for programmatic workflow generation</li>
+<li><strong>Python API</strong> — Library for programmatic workflow generation</li>
 </ul>
 <p>All interfaces work with the same server — mix and match as needed.</p>
 <h2 id="architecture"><a class="header" href="#architecture">Architecture</a></h2>
@@ -573,21 +573,6 @@ your path (e.g., <code>~/.local/bin/</code>).</p>
 <pre><code class="language-bash">pip install torc-client
 </code></pre>
 <p>The <code>pytorc</code> command will be available after installation.</p>
-<h2 id="julia-client"><a class="header" href="#julia-client">Julia Client</a></h2>
-<p>The Julia client provides programmatic workflow management for Julia users.</p>
-<h3 id="prerequisites-2"><a class="header" href="#prerequisites-2">Prerequisites</a></h3>
-<ul>
-<li>Julia 1.10 or later</li>
-</ul>
-<h3 id="installation-2"><a class="header" href="#installation-2">Installation</a></h3>
-<p>Since the package is not yet registered in the Julia General registry, install it directly from
-GitHub:</p>
-<pre><code class="language-julia">using Pkg
-Pkg.add(url="https://github.com/NatLabRockies/torc.git", subdir="julia_client/Torc")
-</code></pre>
-<p>Then use it in your code:</p>
-<pre><code class="language-julia">using Torc
-</code></pre>
 <h2 id="for-developers"><a class="header" href="#for-developers">For Developers</a></h2>
 <p>Install <code>cargo-nextest</code> before running the Rust test suite:</p>
 <pre><code class="language-bash">cargo install cargo-nextest
@@ -705,7 +690,7 @@ more workflow examples in YAML, JSON5, and KDL formats.</p>
 submitted to Slurm and run on compute nodes.</p>
 <p>For local execution (testing, development, or non-HPC environments), see
 <a href="getting-started/../getting-started/quick-start-local.html">Quick Start (Local)</a>.</p>
-<h2 id="prerequisites-3"><a class="header" href="#prerequisites-3">Prerequisites</a></h2>
+<h2 id="prerequisites-2"><a class="header" href="#prerequisites-2">Prerequisites</a></h2>
 <ul>
 <li>Access to an HPC cluster with Slurm</li>
 <li>A Slurm account/allocation for submitting jobs</li>
@@ -865,7 +850,7 @@ server pattern for HPC workflows</li>
 distributed across workers without requiring an HPC scheduler like Slurm.</p>
 <p>For local execution, see <a href="getting-started/../getting-started/quick-start-local.html">Quick Start (Local)</a>. For
 HPC/Slurm execution, see <a href="getting-started/../getting-started/quick-start-hpc.html">Quick Start (HPC)</a>.</p>
-<h2 id="prerequisites-4"><a class="header" href="#prerequisites-4">Prerequisites</a></h2>
+<h2 id="prerequisites-3"><a class="header" href="#prerequisites-3">Prerequisites</a></h2>
 <ul>
 <li>SSH key-based authentication to all remote machines (no password prompts)</li>
 <li>Torc installed on all machines with <strong>matching versions</strong></li>
@@ -3207,60 +3192,11 @@ print(f"Created workflow {workflow.id}")
 </code></pre>
 <p>For more details, see the
 <a href="core/workflows/../../specialized/tools/map_python_function_across_workers.html">Map Python Functions</a> tutorial.</p>
-<h2 id="using-the-julia-api"><a class="header" href="#using-the-julia-api">Using the Julia API</a></h2>
-<p>The Julia client provides similar functionality for programmatic workflow construction:</p>
-<pre><code class="language-julia">using Torc
-import Torc: APIClient
-
-# Connect to the server
-api = make_api("http://localhost:8080/torc-service/v1")
-
-# Create workflow
-workflow = send_api_command(
-    api,
-    APIClient.create_workflow,
-    APIClient.WorkflowModel(;
-        name = "my_workflow",
-        user = get_user(),
-        description = "Programmatically created workflow",
-    ),
-)
-
-# Add resource requirements
-rr = send_api_command(
-    api,
-    APIClient.create_resource_requirements,
-    APIClient.ResourceRequirementsModel(;
-        workflow_id = workflow.id,
-        name = "small",
-        num_cpus = 1,
-        memory = "1g",
-        runtime = "PT10M",
-    ),
-)
-
-# Add jobs
-send_api_command(
-    api,
-    APIClient.create_job,
-    APIClient.JobModel(;
-        workflow_id = workflow.id,
-        name = "job1",
-        command = "echo 'Hello World'",
-        resource_requirements_id = rr.id,
-    ),
-)
-
-println("Created workflow $(workflow.id)")
-</code></pre>
-<p>The Julia client also supports <code>map_function_to_jobs</code> for mapping a function across parameters,
-similar to the Python client.</p>
 <h2 id="choosing-a-method"><a class="header" href="#choosing-a-method">Choosing a Method</a></h2>
 <div class="table-wrapper"><table><thead><tr><th>Method</th><th>Best For</th></tr></thead><tbody>
 <tr><td><strong>Specification files</strong></td><td>Most workflows; declarative, version-controllable</td></tr>
 <tr><td><strong>CLI step-by-step</strong></td><td>Scripted workflows, testing individual components</td></tr>
 <tr><td><strong>Python API</strong></td><td>Complex dynamic workflows, integration with Python pipelines</td></tr>
-<tr><td><strong>Julia API</strong></td><td>Complex dynamic workflows, integration with Julia pipelines</td></tr>
 </tbody></table>
 </div>
 <h2 id="common-tasks"><a class="header" href="#common-tasks">Common Tasks</a></h2>
@@ -4709,7 +4645,7 @@ inputs</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="how-to-set-up-authentication"><a class="header" href="#how-to-set-up-authentication">How to Set Up Authentication</a></h1>
 <p>Configure your Torc credentials so that CLI commands authenticate automatically.</p>
-<h2 id="prerequisites-5"><a class="header" href="#prerequisites-5">Prerequisites</a></h2>
+<h2 id="prerequisites-4"><a class="header" href="#prerequisites-4">Prerequisites</a></h2>
 <p>Your server administrator must have enabled authentication on the Torc server. If you receive
 "Authentication required" errors, follow the steps below.</p>
 <h2 id="step-1-generate-a-password-hash"><a class="header" href="#step-1-generate-a-password-hash">Step 1: Generate a Password Hash</a></h2>
@@ -4865,7 +4801,7 @@ under-reported peak usage.</p>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="how-to-view-resource-utilization-plots"><a class="header" href="#how-to-view-resource-utilization-plots">How to View Resource Utilization Plots</a></h1>
 <p>Generate interactive visualizations of CPU and memory usage over time.</p>
-<h2 id="prerequisites-6"><a class="header" href="#prerequisites-6">Prerequisites</a></h2>
+<h2 id="prerequisites-5"><a class="header" href="#prerequisites-5">Prerequisites</a></h2>
 <p>Enable time series monitoring in your workflow specification:</p>
 <pre><code class="language-yaml">resource_monitor:
   sample_interval_seconds: 2
@@ -5771,7 +5707,7 @@ Torc's parameterization feature.</p>
 <li>Learn how Torc executes independent jobs in parallel</li>
 <li>Know how to monitor job execution and view results</li>
 </ul>
-<h2 id="prerequisites-7"><a class="header" href="#prerequisites-7">Prerequisites</a></h2>
+<h2 id="prerequisites-6"><a class="header" href="#prerequisites-6">Prerequisites</a></h2>
 <ul>
 <li>Torc server running (see <a href="core/tutorials/../../getting-started/installation.html">Installation</a>)</li>
 <li>Basic familiarity with YAML syntax</li>
@@ -5905,7 +5841,7 @@ from file inputs and outputs—a core concept in Torc called <strong>implicit de
 <li>Know how to use file variable substitution (<code>${files.input.*}</code> and <code>${files.output.*}</code>)</li>
 <li>See how jobs automatically unblock when their input files become available</li>
 </ul>
-<h2 id="prerequisites-8"><a class="header" href="#prerequisites-8">Prerequisites</a></h2>
+<h2 id="prerequisites-7"><a class="header" href="#prerequisites-7">Prerequisites</a></h2>
 <ul>
 <li>Completed <a href="core/tutorials/./many-jobs.html">Tutorial 1: Many Independent Jobs</a></li>
 <li>Torc server running</li>
@@ -6145,7 +6081,7 @@ single job definition using Torc's parameterization feature.</p>
 <li>Learn the different parameter formats (lists, ranges)</li>
 <li>Know how to use format specifiers for consistent naming</li>
 </ul>
-<h2 id="prerequisites-9"><a class="header" href="#prerequisites-9">Prerequisites</a></h2>
+<h2 id="prerequisites-8"><a class="header" href="#prerequisites-8">Prerequisites</a></h2>
 <ul>
 <li>Completed <a href="core/tutorials/./many-jobs.html">Tutorial 1: Many Independent Jobs</a></li>
 <li>Torc server running</li>
@@ -6408,7 +6344,7 @@ multiple hyperparameters that generate all combinations automatically.</p>
 <li>Know how to combine parameterization with explicit dependencies</li>
 <li>See patterns for running large grid searches on HPC systems</li>
 </ul>
-<h2 id="prerequisites-10"><a class="header" href="#prerequisites-10">Prerequisites</a></h2>
+<h2 id="prerequisites-9"><a class="header" href="#prerequisites-9">Prerequisites</a></h2>
 <ul>
 <li>Completed <a href="core/tutorials/./simple-params.html">Tutorial 4: Simple Parameterization</a></li>
 <li>Torc server running</li>
@@ -6704,7 +6640,7 @@ sweep</li>
 <li>Scale workflows to thousands of jobs with minimal overhead</li>
 <li>Know when to use barriers vs. direct dependencies</li>
 </ul>
-<h2 id="prerequisites-11"><a class="header" href="#prerequisites-11">Prerequisites</a></h2>
+<h2 id="prerequisites-10"><a class="header" href="#prerequisites-10">Prerequisites</a></h2>
 <ul>
 <li>Basic understanding of Torc workflows</li>
 <li>Completed the <a href="core/tutorials/./many-jobs.html">Many Independent Jobs</a> tutorial</li>
@@ -7101,7 +7037,7 @@ feature—an alternative to file-based dependencies that stores data directly in
 <li>Know how to update user_data from within a job</li>
 <li>See how user_data creates implicit dependencies (like files)</li>
 </ul>
-<h2 id="prerequisites-12"><a class="header" href="#prerequisites-12">Prerequisites</a></h2>
+<h2 id="prerequisites-11"><a class="header" href="#prerequisites-11">Prerequisites</a></h2>
 <ul>
 <li>Completed <a href="core/tutorials/./diamond.html">Tutorial 2: Diamond Workflow</a></li>
 <li>Torc server running</li>
@@ -7328,7 +7264,7 @@ be expressed as a static DAG, so torc gives you one primitive to extend the work
 <li>Run multiple independent iterations concurrently in one workflow</li>
 <li>Know how to cap a runaway loop</li>
 </ul>
-<h2 id="prerequisites-13"><a class="header" href="#prerequisites-13">Prerequisites</a></h2>
+<h2 id="prerequisites-12"><a class="header" href="#prerequisites-12">Prerequisites</a></h2>
 <ul>
 <li>Completed <a href="core/tutorials/./diamond.html">Tutorial 2: Diamond Workflow</a></li>
 <li>Torc server running (see <a href="core/tutorials/../../getting-started/quick-start-local.html">Quick Start (Local)</a>)</li>
@@ -7641,7 +7577,7 @@ workflows, offering an intuitive alternative to the command-line interface.</p>
 <li><strong>Manage torc-server</strong> start/stop in standalone mode</li>
 <li><strong>Live event streaming</strong> via Server-Sent Events (SSE) for real-time job and compute node events</li>
 </ul>
-<h2 id="installation-3"><a class="header" href="#installation-3">Installation</a></h2>
+<h2 id="installation-2"><a class="header" href="#installation-2">Installation</a></h2>
 <h3 id="building-from-source-1"><a class="header" href="#building-from-source-1">Building from Source</a></h3>
 <p><code>torc-dash</code> is built as part of the Torc workspace:</p>
 <pre><code class="language-bash"># Build torc-dash
@@ -7650,7 +7586,7 @@ cargo build --release --features dash --bin torc-dash
 # Binary location
 ./target/release/torc-dash
 </code></pre>
-<h3 id="prerequisites-14"><a class="header" href="#prerequisites-14">Prerequisites</a></h3>
+<h3 id="prerequisites-13"><a class="header" href="#prerequisites-13">Prerequisites</a></h3>
 <ul>
 <li>A running <code>torc-server</code> (or use <code>--standalone</code> mode to auto-start one)</li>
 <li>The <code>torc</code> CLI binary in your PATH (for workflow execution features)</li>
@@ -13705,14 +13641,19 @@ bash sync_openapi.sh emit
 # Verify checked-in specs match the emitted contract
 bash sync_openapi.sh check
 
-# Regenerate Rust, Python, and Julia clients from the checked-in contract
+# Regenerate Rust and Python clients from the checked-in contract
 bash sync_openapi.sh clients
 
-# Or regenerate all three client surfaces from the emitted Rust spec before promotion
+# Or regenerate both client surfaces from the emitted Rust spec before promotion
 bash sync_openapi.sh emit
 bash sync_openapi.sh check
 bash sync_openapi.sh clients --use-rust-spec
 </code></pre>
+<blockquote>
+<p><strong>Julia client removed.</strong> The generated Julia client was last shipped in v1.2.1 and has been
+removed from the repository because it had no known users. If you would like it restored, please
+<a href="https://github.com/NatLabRockies/torc/issues">open an issue</a>.</p>
+</blockquote>
 <h2 id="core-endpoints"><a class="header" href="#core-endpoints">Core Endpoints</a></h2>
 <h3 id="workflows"><a class="header" href="#workflows">Workflows</a></h3>
 <p><strong>Create Workflow</strong></p>
@@ -18134,7 +18075,7 @@ recovery scripts.</p>
 <li>Write recovery scripts</li>
 <li>Monitor retry attempts</li>
 </ul>
-<h2 id="prerequisites-15"><a class="header" href="#prerequisites-15">Prerequisites</a></h2>
+<h2 id="prerequisites-14"><a class="header" href="#prerequisites-14">Prerequisites</a></h2>
 <ul>
 <li>Torc installed with the client feature</li>
 <li>A running Torc server</li>
@@ -18638,7 +18579,7 @@ mechanisms.</p>
 <li>Use the torc MCP server with AI agents</li>
 <li>Classify transient vs permanent errors</li>
 </ul>
-<h2 id="prerequisites-16"><a class="header" href="#prerequisites-16">Prerequisites</a></h2>
+<h2 id="prerequisites-15"><a class="header" href="#prerequisites-15">Prerequisites</a></h2>
 <ul>
 <li>Torc installed with the client feature</li>
 <li>A running Torc server</li>
@@ -18967,7 +18908,7 @@ from the last checkpoint.</p>
 <li>Use a non-zero exit code with a failure handler so Torc automatically retries the job</li>
 <li>Configure a complete Torc workflow with early termination support</li>
 </ul>
-<h2 id="prerequisites-17"><a class="header" href="#prerequisites-17">Prerequisites</a></h2>
+<h2 id="prerequisites-16"><a class="header" href="#prerequisites-16">Prerequisites</a></h2>
 <ul>
 <li>Torc server running</li>
 <li>Access to a Slurm cluster</li>
@@ -20351,7 +20292,7 @@ torc-htpasswd add --file /etc/torc/staging_htpasswd --cost 12 alice
 torc-htpasswd add --file /etc/torc/prod_htpasswd --cost 14 alice
 </code></pre>
 <h3 id="programmatic-access"><a class="header" href="#programmatic-access">Programmatic Access</a></h3>
-<p>When using Torc's Rust, Python, or Julia clients programmatically:</p>
+<p>When using Torc's Rust or Python clients programmatically:</p>
 <p><strong>Rust:</strong></p>
 <blockquote>
 <p><strong>Note:</strong> The Rust API of the <code>torc</code> crate is not covered by semantic versioning and may change in
@@ -20373,17 +20314,6 @@ config = Configuration(
     username="alice",
     password="password"
 )
-</code></pre>
-<p><strong>Julia:</strong></p>
-<pre><code class="language-julia">using Torc
-using Base64
-import OpenAPI
-
-client = OpenAPI.Clients.Client(
-    "http://localhost:8080/torc-service/v1";
-    headers = Dict("Authorization" =&gt; "Basic " * base64encode("alice:password"))
-)
-api = Torc.APIClient.DefaultApi(client)
 </code></pre>
 <h3 id="hot-reloading-credentials"><a class="header" href="#hot-reloading-credentials">Hot-Reloading Credentials</a></h3>
 <p>You can add, remove, or update user credentials without restarting the server. This is especially
@@ -20822,7 +20752,7 @@ within teams while remaining private from other users.</p>
 <li>Share workflows with specific teams</li>
 <li>Enable access control enforcement on the server</li>
 </ul>
-<h2 id="prerequisites-18"><a class="header" href="#prerequisites-18">Prerequisites</a></h2>
+<h2 id="prerequisites-17"><a class="header" href="#prerequisites-17">Prerequisites</a></h2>
 <ul>
 <li>Torc server and CLI installed</li>
 <li>Basic familiarity with the command line</li>
@@ -21668,7 +21598,7 @@ writing YAML or JSON files.</p>
 <li>Set up workflow actions to automatically schedule nodes</li>
 <li>Understand how the wizard generates workflow specifications</li>
 </ul>
-<h2 id="prerequisites-19"><a class="header" href="#prerequisites-19">Prerequisites</a></h2>
+<h2 id="prerequisites-18"><a class="header" href="#prerequisites-18">Prerequisites</a></h2>
 <ul>
 <li>Torc dashboard running (see <a href="specialized/tools/./dashboard-deployment.html">Dashboard Deployment</a>)</li>
 <li>Basic understanding of Torc workflows</li>
@@ -21981,7 +21911,7 @@ without specifying options on every command.</p>
 <li>Using environment variables for configuration</li>
 <li>Common configuration patterns</li>
 </ul>
-<h2 id="prerequisites-20"><a class="header" href="#prerequisites-20">Prerequisites</a></h2>
+<h2 id="prerequisites-19"><a class="header" href="#prerequisites-19">Prerequisites</a></h2>
 <ul>
 <li>Torc CLI installed</li>
 <li>Basic familiarity with TOML format</li>
@@ -22219,7 +22149,7 @@ workflow and job management capabilities without requiring a web browser or SSH 
 <tr><td>3. Shared Server</td><td>HPC login node + dedicated server</td><td>Large-scale multi-user HPC workflows</td></tr>
 </tbody></table>
 </div>
-<h2 id="prerequisites-21"><a class="header" href="#prerequisites-21">Prerequisites</a></h2>
+<h2 id="prerequisites-20"><a class="header" href="#prerequisites-20">Prerequisites</a></h2>
 <p>Before starting, ensure you have:</p>
 <ol>
 <li>
@@ -22681,7 +22611,7 @@ development).</p>
 </code></pre>
 <hr />
 <h2 id="vs-code--github-copilot-configuration"><a class="header" href="#vs-code--github-copilot-configuration">VS Code + GitHub Copilot Configuration</a></h2>
-<h3 id="prerequisites-22"><a class="header" href="#prerequisites-22">Prerequisites</a></h3>
+<h3 id="prerequisites-21"><a class="header" href="#prerequisites-21">Prerequisites</a></h3>
 <ul>
 <li>VS Code 1.99 or later</li>
 <li>GitHub Copilot extension installed</li>
@@ -22874,7 +22804,7 @@ your agent's documentation.</p>
 <li>Create and manage workflows through conversation</li>
 <li>Debug failures by asking questions</li>
 </ul>
-<h2 id="prerequisites-23"><a class="header" href="#prerequisites-23">Prerequisites</a></h2>
+<h2 id="prerequisites-22"><a class="header" href="#prerequisites-22">Prerequisites</a></h2>
 <ul>
 <li>Torc installed and server running</li>
 <li><a href="https://docs.claude.com/en/docs/claude-code/overview">Claude Code</a> or VS Code with GitHub Copilot</li>
@@ -23702,7 +23632,7 @@ discussed elsewhere in this documentation.</p>
 <li>Be able to analyze results and find failures quickly</li>
 <li>Create complex queries combining multiple conditions</li>
 </ul>
-<h2 id="prerequisites-24"><a class="header" href="#prerequisites-24">Prerequisites</a></h2>
+<h2 id="prerequisites-23"><a class="header" href="#prerequisites-23">Prerequisites</a></h2>
 <ul>
 <li>Torc CLI installed and configured</li>
 <li>A workflow with jobs (ideally one with various statuses)</li>
@@ -23898,7 +23828,7 @@ torc completions fish
 torc completions elvish
 torc completions powershell
 </code></pre>
-<h2 id="installation-4"><a class="header" href="#installation-4">Installation</a></h2>
+<h2 id="installation-3"><a class="header" href="#installation-3">Installation</a></h2>
 <h3 id="bash"><a class="header" href="#bash">Bash</a></h3>
 <p><strong>User installation</strong></p>
 <pre><code class="language-bash"># Create completions directory if it doesn't exist
@@ -24309,17 +24239,6 @@ collection</li>
 <li>Integration with Python data science and ML pipelines</li>
 </ul>
 <p>See <a href="specialized/design/../../core/workflows/creating-workflows.html#using-the-python-api">Creating Workflows</a> for usage
-examples.</p>
-<h2 id="julia-client-1"><a class="header" href="#julia-client-1">Julia Client</a></h2>
-<p>The Julia client (<code>Torc.jl</code> package) provides programmatic workflow management for Julia users:</p>
-<ul>
-<li>OpenAPI-generated client for full API access</li>
-<li><code>make_api()</code> helper for easy server connection</li>
-<li><code>send_api_command()</code> wrapper with error handling</li>
-<li><code>add_jobs()</code> for batch job creation</li>
-<li><code>map_function_to_jobs()</code> for mapping Julia functions across parameters</li>
-</ul>
-<p>See <a href="specialized/design/../../core/workflows/creating-workflows.html#using-the-julia-api">Creating Workflows</a> for usage
 examples.</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="http-api-design"><a class="header" href="#http-api-design">HTTP API Design</a></h1>
 <p>This document describes the design principles and conventions of Torc's HTTP API.</p>
@@ -27220,7 +27139,6 @@ interfaces, while external clients communicate directly with the HTTP API.</p>
         DASH_FE[&quot;Dashboard Frontend&lt;br/&gt;(JavaScript)&quot;]
         MCP[&quot;MCP Server&lt;br/&gt;(torc-mcp-server)&quot;]
         PY[&quot;Python Client&quot;]
-        JL[&quot;Julia Client&quot;]
     end
 
     subgraph lib[&quot;Rust Client Library&quot;]
@@ -27241,7 +27159,6 @@ interfaces, while external clients communicate directly with the HTTP API.</p>
     MCP --&gt; API
     DASH_FE --&gt; HTTP
     PY --&gt; HTTP
-    JL --&gt; HTTP
     API --&gt; HTTP
     HTTP --&gt; DB
 
@@ -27251,7 +27168,6 @@ interfaces, while external clients communicate directly with the HTTP API.</p>
     style DASH_FE fill:#17a2b8,color:#fff
     style MCP fill:#6f42c1,color:#fff
     style PY fill:#ffc107,color:#000
-    style JL fill:#ffc107,color:#000
     style API fill:#4a9eff,color:#fff
     style CMD fill:#4a9eff,color:#fff
     style HTTP fill:#28a745,color:#fff
@@ -27264,8 +27180,8 @@ other Rust interfaces can reuse.</li>
 <li><strong>Shared Rust client library</strong>: The TUI, Dashboard backend, and MCP server all use the generated
 Rust API client (<code>src/client/apis/</code>) as the CLI does. This client library makes HTTP requests to
 the torc-server.</li>
-<li><strong>Direct HTTP access</strong>: The TUI, Dashboard JavaScript frontend, Python client, and Julia client
-also communicate directly with the HTTP API for certain operations.</li>
+<li><strong>Direct HTTP access</strong>: The TUI, Dashboard JavaScript frontend, and Python client also communicate
+directly with the HTTP API for certain operations.</li>
 </ul>
 <h2 id="interface-implementations"><a class="header" href="#interface-implementations">Interface Implementations</a></h2>
 <h3 id="cli-command-line-interface"><a class="header" href="#cli-command-line-interface">CLI (Command Line Interface)</a></h3>
@@ -27439,9 +27355,9 @@ status, run workflow) rather than exposing every API endpoint.</p>
     ]))
 }
 <span class="boring">}</span></code></pre></pre>
-<h3 id="pythonjulia-api-clients"><a class="header" href="#pythonjulia-api-clients">Python/Julia API Clients</a></h3>
-<p><strong>Location</strong>: Generated in <code>python_client/</code> and <code>julia_client/</code></p>
-<p><strong>Design Pattern</strong>: OpenAPI-generated clients with language-idiomatic wrappers</p>
+<h3 id="python-api-client"><a class="header" href="#python-api-client">Python API Client</a></h3>
+<p><strong>Location</strong>: Generated in <code>python_client/</code></p>
+<p><strong>Design Pattern</strong>: OpenAPI-generated client with language-idiomatic wrappers</p>
 <p><strong>Key Design Decisions</strong>:</p>
 <ol>
 <li>
@@ -27463,8 +27379,8 @@ bash sync_openapi.sh emit
 bash sync_openapi.sh check
 bash sync_openapi.sh clients --use-rust-spec
 </code></pre>
-<p>This workflow regenerates the Rust, Python, and Julia clients from <code>api/openapi.codegen.yaml</code>. Run
-<code>emit</code> first to refresh that file from the Rust-owned scaffold, and <code>check</code> to verify the checked-in
+<p>This workflow regenerates the Rust and Python clients from <code>api/openapi.codegen.yaml</code>. Run <code>emit</code>
+first to refresh that file from the Rust-owned scaffold, and <code>check</code> to verify the checked-in
 artifacts still match. When the emitted spec should replace the checked-in artifact, run:</p>
 <pre><code class="language-bash">cd api
 bash sync_openapi.sh all --promote
@@ -27490,7 +27406,7 @@ bash sync_openapi.sh all --promote
 <ul>
 <li>HTTP/JSON is more debuggable and accessible</li>
 <li>Browser-based dashboard would need a proxy anyway</li>
-<li>Python/Julia clients benefit from REST's simplicity</li>
+<li>Python client benefits from REST's simplicity</li>
 </ul>
 <h2 id="implementation-guidelines"><a class="header" href="#implementation-guidelines">Implementation Guidelines</a></h2>
 <p>When adding a new feature that should be exposed to users:</p>
@@ -27677,7 +27593,7 @@ journal lacks</li>
 <li>The Rust client used by the CLI/TUI/dashboard is generated into <code>src/client/apis/</code> using
 checked-in OpenAPI Generator template overrides so it matches Torc's canonical model layer and
 client conventions.</li>
-<li>The Python and Julia clients are generated from the checked-in OpenAPI artifact.</li>
+<li>The Python client is generated from the checked-in OpenAPI artifact.</li>
 </ul>
 <h2 id="source-of-truth"><a class="header" href="#source-of-truth">Source Of Truth</a></h2>
 <p>The main ownership layers are:</p>
@@ -27810,13 +27726,13 @@ is discarded. The repo keeps exactly one canonical Rust API model surface in <co
 <li><code>src/client/apis/system_api.rs</code></li>
 </ul>
 <p>The rest of the Rust codebase now calls those grouped generated modules directly.</p>
-<h2 id="python-and-julia-client-creation"><a class="header" href="#python-and-julia-client-creation">Python And Julia Client Creation</a></h2>
-<p>The Python and Julia clients are generated from <code>api/openapi.yaml</code>.</p>
+<h2 id="python-client-creation"><a class="header" href="#python-client-creation">Python Client Creation</a></h2>
+<p>The Python client is generated from <code>api/openapi.yaml</code>.</p>
 <p>Relevant files:</p>
 <ul>
 <li><code>api/regenerate_clients.sh</code>
 <ul>
-<li>Regenerates the Rust, Python, and Julia clients from the selected spec.</li>
+<li>Regenerates the Rust and Python clients from the selected spec.</li>
 </ul>
 </li>
 <li><code>api/sync_openapi.sh</code>
@@ -27830,12 +27746,6 @@ is discarded. The repo keeps exactly one canonical Rust API model surface in <co
 <li>Python:
 <ul>
 <li><code>python_client/src/torc/openapi_client/</code></li>
-</ul>
-</li>
-<li>Julia:
-<ul>
-<li><code>julia_client/Torc/src/api/</code></li>
-<li><code>julia_client/julia_client/docs/</code></li>
 </ul>
 </li>
 </ul>
@@ -27855,11 +27765,11 @@ APIs.</p>
 <p>Promote the Rust-emitted spec into <code>api/openapi.yaml</code>:</p>
 <pre><code class="language-bash">bash api/sync_openapi.sh promote
 </code></pre>
-<p>Regenerate Rust, Python, and Julia clients:</p>
+<p>Regenerate Rust and Python clients:</p>
 <pre><code class="language-bash">bash api/sync_openapi.sh clients
 </code></pre>
 <p>This regenerates the Rust client from the selected spec using the checked-in template overrides,
-then regenerates the Python and Julia clients from the same spec.</p>
+then regenerates the Python client from the same spec.</p>
 <p>To iterate on clients against the Rust-emitted contract before promotion:</p>
 <pre><code class="language-bash">bash api/sync_openapi.sh emit
 bash api/sync_openapi.sh check
@@ -28377,7 +28287,7 @@ cargo clippy --all-targets --all-features -- -D warnings
 <p>Before tagging a release, run the Slurm integration test suite on an HPC cluster to verify that job
 submission, multi-node execution, failure recovery, and resource monitoring work correctly under a
 real Slurm scheduler.</p>
-<h3 id="prerequisites-25"><a class="header" href="#prerequisites-25">Prerequisites</a></h3>
+<h3 id="prerequisites-24"><a class="header" href="#prerequisites-24">Prerequisites</a></h3>
 <ul>
 <li>Access to an HPC cluster with Slurm</li>
 <li><code>torc</code>, <code>torc-server</code>, and <code>torc-htpasswd</code> binaries built
@@ -28684,7 +28594,6 @@ bash sync_openapi.sh clients --use-rust-spec
 <ul>
 <li>Rust client: <code>src/client/apis/</code></li>
 <li>Python client: <code>python_client/src/torc/openapi_client/</code></li>
-<li>Julia client: <code>julia_client/Torc/src/api/</code></li>
 </ul>
 <p><code>clients --use-rust-spec</code> uses the current <code>api/openapi.codegen.yaml</code>. Run <code>emit</code> first so the
 generated clients reflect the latest Rust-owned contract, and <code>check</code> to verify the checked-in
@@ -28708,9 +28617,6 @@ cargo nextest run --all-features
 
 # Python
 cd python_client &amp;&amp; pytest
-
-# Julia
-julia --project=julia_client/Torc -e "import Pkg; Pkg.test()"
 </code></pre>
 </li>
 </ol>
@@ -28727,7 +28633,7 @@ The following table shows where features should be implemented:</p>
 <div class="table-wrapper"><table><thead><tr><th>Interface</th><th>Location</th><th>Primary Use Case</th></tr></thead><tbody>
 <tr><td>CLI</td><td><code>src/client/commands/</code></td><td>Command-line automation, scripting</td></tr>
 <tr><td>HTTP API</td><td><code>src/openapi_spec.rs</code>, <code>src/server/live_router.rs</code>, <code>src/models.rs</code></td><td>Rust-owned API contract source</td></tr>
-<tr><td>OpenAPI artifact</td><td><code>api/openapi.yaml</code></td><td>Checked-in emitted contract for Python/Julia integration, external tools</td></tr>
+<tr><td>OpenAPI artifact</td><td><code>api/openapi.yaml</code></td><td>Checked-in emitted contract for Python integration, external tools</td></tr>
 <tr><td>Dashboard</td><td><code>torc-dash/src/</code></td><td>Web-based monitoring and management</td></tr>
 <tr><td>TUI</td><td><code>src/tui/</code></td><td>Interactive terminal monitoring</td></tr>
 <tr><td>MCP Server</td><td><code>torc-mcp-server/src/</code></td><td>AI assistant integration</td></tr>
@@ -28772,9 +28678,9 @@ pub fn handle_feature_commands(
 <li>Include pagination support via <code>--offset</code> and <code>--limit</code> flags</li>
 <li>Provide helpful error messages with context</li>
 </ul>
-<h3 id="http-api-pythonjulia"><a class="header" href="#http-api-pythonjulia">HTTP API (Python/Julia)</a></h3>
-<p>After updating the Rust-owned API contract and promoting the emitted spec, the Python and Julia
-clients are auto-generated. Ensure:</p>
+<h3 id="http-api-python"><a class="header" href="#http-api-python">HTTP API (Python)</a></h3>
+<p>After updating the Rust-owned API contract and promoting the emitted spec, the Python client is
+auto-generated. Ensure:</p>
 <ol>
 <li>All new endpoints have proper request/response schemas</li>
 <li>Query parameters are documented</li>

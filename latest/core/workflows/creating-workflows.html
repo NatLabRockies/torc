@@ -312,60 +312,11 @@ print(f"Created workflow {workflow.id}")
 </code></pre>
 <p>For more details, see the
 <a href="../../specialized/tools/map_python_function_across_workers.html">Map Python Functions</a> tutorial.</p>
-<h2 id="using-the-julia-api"><a class="header" href="#using-the-julia-api">Using the Julia API</a></h2>
-<p>The Julia client provides similar functionality for programmatic workflow construction:</p>
-<pre><code class="language-julia">using Torc
-import Torc: APIClient
-
-# Connect to the server
-api = make_api("http://localhost:8080/torc-service/v1")
-
-# Create workflow
-workflow = send_api_command(
-    api,
-    APIClient.create_workflow,
-    APIClient.WorkflowModel(;
-        name = "my_workflow",
-        user = get_user(),
-        description = "Programmatically created workflow",
-    ),
-)
-
-# Add resource requirements
-rr = send_api_command(
-    api,
-    APIClient.create_resource_requirements,
-    APIClient.ResourceRequirementsModel(;
-        workflow_id = workflow.id,
-        name = "small",
-        num_cpus = 1,
-        memory = "1g",
-        runtime = "PT10M",
-    ),
-)
-
-# Add jobs
-send_api_command(
-    api,
-    APIClient.create_job,
-    APIClient.JobModel(;
-        workflow_id = workflow.id,
-        name = "job1",
-        command = "echo 'Hello World'",
-        resource_requirements_id = rr.id,
-    ),
-)
-
-println("Created workflow $(workflow.id)")
-</code></pre>
-<p>The Julia client also supports <code>map_function_to_jobs</code> for mapping a function across parameters,
-similar to the Python client.</p>
 <h2 id="choosing-a-method"><a class="header" href="#choosing-a-method">Choosing a Method</a></h2>
 <div class="table-wrapper"><table><thead><tr><th>Method</th><th>Best For</th></tr></thead><tbody>
 <tr><td><strong>Specification files</strong></td><td>Most workflows; declarative, version-controllable</td></tr>
 <tr><td><strong>CLI step-by-step</strong></td><td>Scripted workflows, testing individual components</td></tr>
 <tr><td><strong>Python API</strong></td><td>Complex dynamic workflows, integration with Python pipelines</td></tr>
-<tr><td><strong>Julia API</strong></td><td>Complex dynamic workflows, integration with Julia pipelines</td></tr>
 </tbody></table>
 </div>
 <h2 id="common-tasks"><a class="header" href="#common-tasks">Common Tasks</a></h2>

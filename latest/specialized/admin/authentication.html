@@ -475,7 +475,7 @@ torc-htpasswd add --file /etc/torc/staging_htpasswd --cost 12 alice
 torc-htpasswd add --file /etc/torc/prod_htpasswd --cost 14 alice
 </code></pre>
 <h3 id="programmatic-access"><a class="header" href="#programmatic-access">Programmatic Access</a></h3>
-<p>When using Torc's Rust, Python, or Julia clients programmatically:</p>
+<p>When using Torc's Rust or Python clients programmatically:</p>
 <p><strong>Rust:</strong></p>
 <blockquote>
 <p><strong>Note:</strong> The Rust API of the <code>torc</code> crate is not covered by semantic versioning and may change in
@@ -497,17 +497,6 @@ config = Configuration(
     username="alice",
     password="password"
 )
-</code></pre>
-<p><strong>Julia:</strong></p>
-<pre><code class="language-julia">using Torc
-using Base64
-import OpenAPI
-
-client = OpenAPI.Clients.Client(
-    "http://localhost:8080/torc-service/v1";
-    headers = Dict("Authorization" =&gt; "Basic " * base64encode("alice:password"))
-)
-api = Torc.APIClient.DefaultApi(client)
 </code></pre>
 <h3 id="hot-reloading-credentials"><a class="header" href="#hot-reloading-credentials">Hot-Reloading Credentials</a></h3>
 <p>You can add, remove, or update user credentials without restarting the server. This is especially
