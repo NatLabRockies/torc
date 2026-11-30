@@ -438,6 +438,53 @@ fn test_create_submission_script() {
     let _ = fs::remove_file(&script_path);
 }
 
+/// An output path with a space is quoted everywhere it appears; a plain one is left alone.
+#[test]
+fn test_create_submission_script_quotes_output_path() {
+    let interface = SlurmInterface::new().expect("Failed to create SlurmInterface");
+    let mut config = std::collections::HashMap::new();
+    config.insert("account".to_string(), "test_account".to_string());
+    config.insert("walltime".to_string(), "01:00:00".to_string());
+    let script = |output: &str, name: &str| {
+        let path = env::temp_dir().join(name);
+        interface
+            .create_submission_script(
+                "test_job",
+                "http://localhost:8080/torc-service/v1",
+                7,
+                output,
+                5,
+                None,
+                &path,
+                &config,
+                false,
+                None,
+                None,
+                false,
+                0,
+                None,
+                true,
+            )
+            .expect("create submission script");
+        let content = fs::read_to_string(&path).expect("read submission script");
+        let _ = fs::remove_file(&path);
+        content
+    };
+
+    let spaced = script("/scratch/my project/torc_output", "test_quote_spaced.sh");
+    assert!(spaced.contains("#SBATCH --output='/scratch/my project/torc_output'/slurm_output"));
+    assert!(spaced.contains("#SBATCH --error='/scratch/my project/torc_output'/slurm_output"));
+    assert!(spaced.contains(
+        "torc-slurm-job-runner http://localhost:8080/torc-service/v1 7 \
+         '/scratch/my project/torc_output' --poll-interval 5"
+    ));
+    assert!(spaced.contains("--output-dir '/scratch/my project/torc_output'"));
+
+    let plain = script("~/torc_output", "test_quote_plain.sh");
+    assert!(plain.contains(" 7 ~/torc_output --poll-interval 5"));
+    assert!(plain.contains("#SBATCH --output=~/torc_output/slurm_output"));
+}
+
 #[test]
 fn test_create_submission_script_with_extra() {
     let interface = SlurmInterface::new().expect("Failed to create SlurmInterface");
