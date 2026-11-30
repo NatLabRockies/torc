@@ -225,8 +225,25 @@ wait_for_job_status() {
     return 1
 }
 
+# count_scheduled_compute_nodes WF_ID
+#   Prints the number of scheduler allocations (Slurm jobs) ever submitted for the workflow.
+count_scheduled_compute_nodes() {
+    local wf_id="$1"
+    torc --url "$TORC_API_URL" -f json scheduled-compute-nodes list "$wf_id" 2>/dev/null \
+        | jq '.items | length'
+}
+
+# count_actions WF_ID JQ_FILTER
+#   Prints how many of the workflow's actions pass JQ_FILTER (applied to each action).
+count_actions() {
+    local wf_id="$1" filter="$2"
+    torc --url "$TORC_API_URL" -f json workflows list-actions "$wf_id" 2>/dev/null \
+        | jq "[.actions[] | $filter] | length"
+}
+
 # prepare_workflow_spec TEMPLATE ACCOUNT PARTITION OUTPUT_FILE
 #   Substitutes placeholders in a workflow template and writes to output.
+#   PLACEHOLDER_RUN_DIR becomes $RUN_DIR (a shared path jobs and actions can write markers to).
 prepare_workflow_spec() {
     local template="$1"
     local account="$2"
@@ -235,5 +252,6 @@ prepare_workflow_spec() {
 
     sed -e "s|PLACEHOLDER_ACCOUNT|$account|g" \
         -e "s|PLACEHOLDER_PARTITION|$partition|g" \
+        -e "s|PLACEHOLDER_RUN_DIR|${RUN_DIR:-}|g" \
         "$template" > "$output"
 }

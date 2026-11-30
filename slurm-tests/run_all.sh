@@ -159,6 +159,8 @@ ALL_WORKFLOW_NAMES=(
   srun_termination_signal
   sync_status
   in_memory_exec
+  action_job_gates
+  action_reinit_rearm
 )
 
 WORKFLOW_NAMES=()
