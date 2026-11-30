@@ -41,7 +41,7 @@ tracing-timing = "0.7"
 hdrhistogram = "7.5"
 signal-hook = "0.4"
 libc = "0.2"
-file-rotate = "0.8"
+file-rotate = "0.9"
 clap = { version = "4.6", features = ["derive", "env", "color", "wrap_help"] }
 clap_complete = "4.6"
 axoupdater = { version = "0.10.0", default-features = false, features = ["blocking", "github_releases"] }
