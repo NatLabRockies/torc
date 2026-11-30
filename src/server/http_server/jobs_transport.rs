@@ -715,10 +715,11 @@ struct CompletedJobRecord {
 /// the reporting node is inactive (for example failed through `POST /compute_nodes/{id}/fail`).
 /// This stops a late completion after a retry, after a restart on another node, and after a
 /// reset of a job whose node was failed. It does not stop a late completion after a reset while
-/// the node is still active and `run_id` is unchanged. Status value 4 = running.
+/// the node is still active and `run_id` is unchanged. Binds: job id, attempt id, node id, running
+/// status, node id.
 const JOB_OWNERSHIP_CLEAR_SQL: &str = "UPDATE job SET start_time = NULL, compute_node_id = NULL \
      WHERE id = ? AND attempt_id = ? AND (compute_node_id IS NULL OR compute_node_id = ?) \
-     AND NOT (status != 4 \
+     AND NOT (status != ? \
      AND EXISTS (SELECT 1 FROM compute_node WHERE id = ? AND is_active = 0))";
 
 fn job_ownership_outcome(
@@ -2107,6 +2108,7 @@ where
                 .bind(id)
                 .bind(result.attempt_id.unwrap_or(1))
                 .bind(result.compute_node_id)
+                .bind(models::JobStatus::Running.to_int())
                 .bind(result.compute_node_id)
                 .execute(&mut **tx)
                 .await,
