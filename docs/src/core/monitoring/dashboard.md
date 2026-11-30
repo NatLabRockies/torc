@@ -618,7 +618,8 @@ See [Desktop App](./desktop.md) for installing and using it.
 
 The UI is rendered on the server in Rust and made interactive with Datastar, a small (about 33 KB)
 script embedded in the binary. The dependency graph and resource charts are drawn on the server as
-SVG, so the dashboard loads no other JavaScript and needs no internet access.
+SVG, so the dashboard loads no charting or graph libraries and needs no internet access. The spec
+editor's CodeMirror bundle is also embedded, and loads only when the editor is first opened.
 
 ## Next Steps
 

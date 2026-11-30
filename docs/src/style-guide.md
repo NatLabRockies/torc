@@ -338,9 +338,10 @@ templates (`src/bin/torc-dash/ui/`), driven in the browser by Datastar. See
 
 **Dashboard Conventions:**
 
-- No JavaScript libraries or build step. Views are Rust functions returning maud `Markup`;
-  interactivity is Datastar attributes. The only hand-written script is
-  `torc-dash/static/ui/shell.js`.
+- No build step, and no JavaScript libraries beyond the two vendored ones: Datastar, and CodeMirror
+  for the spec editor. Views are Rust functions returning maud `Markup`; interactivity is Datastar
+  attributes. The hand-written scripts are `torc-dash/static/ui/shell.js` and, loaded with
+  CodeMirror when the spec editor first opens, `editor.js`.
 - Read torc-server data with `kit::get`/`kit::list_all` into `torc::models` types.
 - Reuse operations the CLI already implements (the `/api/cli/*` handlers that run `torc`, see
   `run_torc_command`) by calling them in-process with `kit::call` rather than reimplementing them.
