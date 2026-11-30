@@ -16,7 +16,8 @@ use crate::models;
 use crate::models::JobStatus;
 
 use super::{
-    ApiContext, database_error_with_msg, message_error_response, resource_not_found_response,
+    ApiContext, begin_immediate, database_error_with_msg, database_lock_aware_error,
+    message_error_response, resource_not_found_response,
 };
 
 // Trigger conditions for job-gated actions. Each action's gate jobs are rows in
@@ -61,13 +62,16 @@ macro_rules! is_job_gated {
 }
 
 /// How far a job-gated action is from triggering, from its `workflow_action_gate` row `ag`: the
-/// unsatisfied gates, plus 1 when none is unsatisfied but nothing is left to fire it (on_jobs_ready
-/// with no runnable gate, on_jobs_complete with every gate job deleted). 0 means triggered.
+/// unsatisfied gates, plus 1 when none is unsatisfied but the action must not fire: nothing is left
+/// to fire it (on_jobs_ready with no runnable gate, on_jobs_complete with every gate job deleted),
+/// or the workflow is canceled, since canceling it makes its running jobs terminal. 0 means
+/// triggered. Needs the `workflow_action` row as `a`.
 macro_rules! gate_shortfall {
     () => {
-        "ag.unsatisfied_count + (ag.unsatisfied_count = 0 AND NOT CASE ag.trigger_type \
+        "ag.unsatisfied_count + (ag.unsatisfied_count = 0 AND (NOT CASE ag.trigger_type \
          WHEN 'on_jobs_ready' THEN ag.runnable_count > 0 \
-         ELSE EXISTS (SELECT 1 FROM workflow_action_job l WHERE l.action_id = ag.action_id) END)"
+         ELSE EXISTS (SELECT 1 FROM workflow_action_job l WHERE l.action_id = ag.action_id) END \
+         OR EXISTS (SELECT 1 FROM workflow w WHERE w.id = a.workflow_id AND w.is_canceled = 1)))"
     };
 }
 
@@ -433,6 +437,12 @@ where
             );
         }
 
+        // BEGIN IMMEDIATE so a gate job cannot be deleted between the validation below and
+        // link_action_gates: a gate without a link row would hold the action back forever.
+        let mut tx = begin_immediate(&self.context.pool)
+            .await
+            .map_err(|e| database_lock_aware_error(e, "Failed to begin transaction"))?;
+
         // A job-gated action's gates must be distinct, existing jobs in this workflow. A missing,
         // empty or foreign gate list would leave the action unable to fire, and a duplicate would
         // make required_triggers overstate the gate count, so reject them here.
@@ -452,7 +462,7 @@ where
                 )
                 .bind(workflow_id)
                 .bind(serde_json::to_string(&unique).expect("serialize job_ids"))
-                .fetch_one(self.context.pool.as_ref())
+                .fetch_one(&mut *tx)
                 .await
                 .map_err(|e| database_error_with_msg(e, "Failed to validate job_ids"))?;
                 (found != unique.len() as i64).then(|| {
@@ -494,12 +504,6 @@ where
             .as_ref()
             .map(|ids| serde_json::to_string(ids).expect("Failed to serialize job_ids"));
 
-        let mut tx = self
-            .context
-            .pool
-            .begin()
-            .await
-            .map_err(|e| database_error_with_msg(e, "Failed to begin transaction"))?;
         let result = sqlx::query(
             "INSERT INTO workflow_action (workflow_id, trigger_type, action_type, action_config, job_ids, trigger_count, required_triggers, executed, persistent, is_recovery)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"

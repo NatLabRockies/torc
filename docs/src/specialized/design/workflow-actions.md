@@ -112,7 +112,8 @@ terminated).
 **When it fires**: When the last specified job finishes execution. A job awaiting AI classification
 (`pending_failed`) is not finished yet, and a failed job that is retried goes back to ready, so the
 action waits for the retry. Deleting a specified job removes it from the action's `job_ids`; if
-every specified job is deleted, the action never fires.
+every specified job is deleted, the action never fires. Canceling the workflow does not fire the
+action, and neither `on_jobs_ready` nor `on_jobs_complete` actions fire while it is canceled.
 
 **Typical use cases**:
 

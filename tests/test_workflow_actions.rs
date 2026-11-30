@@ -5130,6 +5130,53 @@ fn test_all_canceled_gates_do_not_look_triggered(start_server: &ServerProcess) {
     assert!(!action_looks_triggered(config, workflow_id, action_id));
 }
 
+/// Canceling a workflow cancels its running gate jobs but must not fire job-gated actions. Worker
+/// teardown (on_worker_complete) still runs.
+#[rstest]
+#[case("on_jobs_complete")]
+#[case("on_jobs_ready")]
+fn test_canceled_workflow_does_not_fire_job_gated_action(
+    start_server: &ServerProcess,
+    #[case] trigger_type: &str,
+) {
+    let config = &start_server.config;
+    let (manager, workflow_id, jobs, action_id, run_id, _cn) =
+        gated_workflow(config, "canceled_workflow_gate", trigger_type, &["a"]);
+    let teardown_id = apis::workflow_actions_api::create_workflow_action(
+        config,
+        workflow_id,
+        workflow_action(
+            workflow_id,
+            "on_worker_complete",
+            "run_commands",
+            json!({"commands": ["echo teardown"]}),
+            None,
+        ),
+    )
+    .expect("create teardown action")
+    .id
+    .unwrap();
+    if trigger_type == "on_jobs_complete" {
+        apis::jobs_api::manage_status_change(config, jobs[0], JobStatus::Running, run_id)
+            .expect("set running");
+    } else {
+        // A ready gate stays ready across a cancel, so only the canceled flag holds this back.
+        assert!(action_is_pending(config, workflow_id, action_id));
+    }
+
+    apis::workflows_api::cancel_workflow(config, workflow_id).expect("cancel workflow");
+    assert!(!action_is_pending(config, workflow_id, action_id));
+    assert!(!action_looks_triggered(config, workflow_id, action_id));
+    if trigger_type == "on_jobs_complete" {
+        wait_for_job_status(config, jobs[0], JobStatus::Canceled);
+    }
+
+    // Reinitializing clears the cancel and arms event triggers; cancel again to check teardown.
+    manager.reinitialize(true, false).expect("reinitialize");
+    apis::workflows_api::cancel_workflow(config, workflow_id).expect("cancel workflow again");
+    assert!(action_is_pending(config, workflow_id, teardown_id));
+}
+
 /// Deleting every gate of an on_jobs_complete action leaves nothing to wait on: it never fires.
 #[rstest]
 fn test_on_jobs_complete_does_not_fire_when_all_gates_deleted(start_server: &ServerProcess) {
