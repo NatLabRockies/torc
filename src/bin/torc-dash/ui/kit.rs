@@ -284,10 +284,13 @@ pub async fn api<T: DeserializeOwned>(
     if let Some(b) = body {
         req = req.json(b);
     }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("Cannot reach torc-server: {e}"))?;
+    let resp = req.send().await.map_err(|e| {
+        format!(
+            "Cannot reach torc-server: {e}. If this is not the server you meant, set its URL \
+                 with --api-url, TORC_API_URL, or [dash] api_url in the torc config (in Torc \
+                 Desktop: the URL field on the connect page)."
+        )
+    })?;
     let status = resp.status();
     if status == reqwest::StatusCode::UNAUTHORIZED {
         return Err(crate::unauthorized_message(st, &url, resp.url().as_str()));

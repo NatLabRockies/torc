@@ -1016,21 +1016,6 @@ impl<C> Server<C> {
             id
         );
 
-        // Arm event-triggered actions: the workflow has started, and workers may start now.
-        // Job-gated actions need no arming: they are evaluated from job state when read.
-        for trigger_type in ["on_workflow_start", "on_worker_start", "on_worker_complete"] {
-            if let Err(e) = self
-                .workflow_actions_api
-                .arm_event_actions(id, trigger_type)
-                .await
-            {
-                error!(
-                    "Failed to arm {} actions for workflow_id={}: {}",
-                    trigger_type, id, e
-                );
-            }
-        }
-
         // Broadcast SSE event for workflow initialization
         let event_type = if only_uninitialized.unwrap_or(false) {
             "workflow_started"

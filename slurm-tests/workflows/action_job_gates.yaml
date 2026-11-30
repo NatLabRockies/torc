@@ -8,6 +8,7 @@
 #   - on_jobs_complete waits for a retried gate: the failed first attempt does not count.
 #   - on_jobs_ready fires when some gates were canceled and the rest are ready.
 #   - on_jobs_ready never fires when every gate was canceled (no third allocation).
+#   - on_jobs_complete never fires when every gate was canceled.
 
 name: action_job_gates
 description: Job-gated actions with retried and canceled gate jobs
@@ -128,3 +129,11 @@ actions:
     scheduler: "orphan_scheduler"
     scheduler_type: "slurm"
     num_allocations: 1
+
+  - trigger_type: "on_jobs_complete"
+    action_type: "run_commands"
+    jobs: [orphan_1, orphan_2]
+    commands:
+      - >-
+        mkdir -p PLACEHOLDER_RUN_DIR/markers &&
+        touch PLACEHOLDER_RUN_DIR/markers/action_job_gates_orphans_complete

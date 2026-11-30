@@ -4027,6 +4027,13 @@ impl JobRunner {
                 );
 
                 if scheduler_type == "slurm" {
+                    // Write the new allocations' output under the workflow's submission
+                    // directory, in this runner's output directory, wherever this runner's
+                    // working directory is. (Joining an absolute output_dir returns it as is.)
+                    let output = match self.workflow.submission_directory.as_deref() {
+                        Some(dir) if !dir.is_empty() => Path::new(dir).join(&self.output_dir),
+                        _ => self.output_dir.clone(),
+                    };
                     // Use the same function as WorkflowManager for Slurm scheduling
                     match crate::client::commands::slurm::schedule_slurm_nodes(
                         &self.config,
@@ -4035,7 +4042,7 @@ impl JobRunner {
                         num_allocations,
                         start_one_worker_per_node,
                         "",
-                        "torc_output",
+                        &output.to_string_lossy(),
                         self.torc_config.client.slurm.poll_interval,
                         max_parallel_jobs,
                         self.torc_config.client.slurm.keep_submission_scripts,

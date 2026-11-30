@@ -6,6 +6,7 @@
 #   - on_jobs_complete fired only after the retried gate job finished
 #   - on_jobs_ready fired with one gate canceled and one ready (stage 2 was scheduled and ran)
 #   - on_jobs_ready with every gate canceled never fired (no third allocation)
+#   - on_jobs_complete with every gate canceled never fired
 
 run_test_action_job_gates() {
     local wf_id="$1"
@@ -35,6 +36,11 @@ run_test_action_job_gates() {
         2>/dev/null | sort | tr '\n' ' ')
     assert_eq "$fired" "action_job_gates_fired_after_retry " \
         "on_jobs_complete fired once, after the retried gate finished"
+
+    assert_eq "$(find "$RUN_DIR/markers" -name 'action_job_gates_orphans_complete' | wc -l | tr -d ' ')" \
+        "0" "on_jobs_complete did not fire for gates that were all canceled"
+    assert_eq "$(count_actions "$wf_id" 'select(.trigger_type == "on_jobs_complete" and .executed)')" \
+        "1" "one on_jobs_complete action executed (the one whose gates ran)"
 
     # Stage 1 and stage 2 only: the all-canceled on_jobs_ready action never schedules.
     assert_eq "$(count_scheduled_compute_nodes "$wf_id")" "2" "exactly 2 Slurm allocations"

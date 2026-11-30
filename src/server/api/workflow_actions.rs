@@ -21,23 +21,24 @@ use super::{
 };
 
 // Trigger conditions for job-gated actions. Each action's gate jobs are rows in
-// workflow_action_job, and workflow_action_gate.unsatisfied_count is the number of gates that do
-// not satisfy the trigger. For on_jobs_ready, runnable_count is the number of gates past blocked
-// that were not canceled. SQL triggers (migration
-// 20261126000000_add_workflow_action_job) keep both current on every job status change and job
-// delete, in the same transaction, so a poll only compares counts.
+// workflow_action_job. workflow_action_gate.unsatisfied_count is the number of gates that do not
+// satisfy the trigger, and runnable_count is the number of gates past blocked that were not
+// canceled. SQL triggers (migrations 20261126000000_add_workflow_action_job and
+// 20261130000000_on_jobs_complete_runnable_gates) keep both current on every job status change
+// and job delete, in the same transaction, so a poll only compares counts.
 //
 // Status ints are pinned by `test_status_ints_match_sql`: 0 uninitialized, 1 blocked,
 // 5 completed, 6 failed, 7 canceled, 8 terminated. (9 disabled is deprecated and never set.)
 //
+// An action triggers when no gate is unsatisfied and at least one gate is runnable:
 // - on_jobs_ready: every gate is past uninitialized/blocked (ready, pending, running,
-//   pending_failed, terminal) and at least one was not canceled. A gate canceled because a
-//   blocking job failed (cancel_on_blocking_job_failure) does not hold the action back, but an
-//   action whose gates were all canceled has nothing to run and never fires. With cancel_on_blocking_job_failure = false such a gate becomes ready and
-//   counts as runnable.
-// - on_jobs_complete: the gate is terminal, and at least one gate job still exists
-//   (deleting every gate does not fire the action). pending_failed is not complete: the action
-//   waits for AI classification to settle the job.
+//   pending_failed, terminal).
+// - on_jobs_complete: every gate is terminal. pending_failed is not complete: the action waits
+//   for AI classification to settle the job.
+// - Runnable: a gate canceled because a blocking job failed (cancel_on_blocking_job_failure) does
+//   not hold the action back, but an action whose gates were all canceled has nothing to run (or
+//   nothing that ran) and never fires. Neither does one whose gate jobs were all deleted. With
+//   cancel_on_blocking_job_failure = false such a gate becomes ready and counts as runnable.
 //
 // Event triggers (on_workflow_start, on_workflow_complete, on_worker_*) have no job state; for them
 // `trigger_count >= required_triggers` is an armed flag set by `arm_event_actions`.
@@ -48,10 +49,10 @@ macro_rules! gate_satisfied {
     };
 }
 
-/// on_jobs_ready gates counted in `runnable_count`: past blocked, not canceled.
+/// Gates counted in `runnable_count`: past blocked, not canceled.
 macro_rules! gate_runnable {
     () => {
-        "a.trigger_type = 'on_jobs_ready' AND j.status NOT IN (0, 1, 7)"
+        "j.status NOT IN (0, 1, 7)"
     };
 }
 
@@ -62,15 +63,12 @@ macro_rules! is_job_gated {
 }
 
 /// How far a job-gated action is from triggering, from its `workflow_action_gate` row `ag`: the
-/// unsatisfied gates, plus 1 when none is unsatisfied but the action must not fire: nothing is left
-/// to fire it (on_jobs_ready with no runnable gate, on_jobs_complete with every gate job deleted),
-/// or the workflow is canceled, since canceling it makes its running jobs terminal. 0 means
-/// triggered. Needs the `workflow_action` row as `a`.
+/// unsatisfied gates, plus 1 when none is unsatisfied but the action must not fire: no gate is
+/// runnable (all canceled or deleted), or the workflow is canceled, since canceling it makes its
+/// running jobs terminal. 0 means triggered. Needs the `workflow_action` row as `a`.
 macro_rules! gate_shortfall {
     () => {
-        "ag.unsatisfied_count + (ag.unsatisfied_count = 0 AND (NOT CASE ag.trigger_type \
-         WHEN 'on_jobs_ready' THEN ag.runnable_count > 0 \
-         ELSE EXISTS (SELECT 1 FROM workflow_action_job l WHERE l.action_id = ag.action_id) END \
+        "ag.unsatisfied_count + (ag.unsatisfied_count = 0 AND (ag.runnable_count = 0 \
          OR EXISTS (SELECT 1 FROM workflow w WHERE w.id = a.workflow_id AND w.is_canceled = 1)))"
     };
 }
@@ -1206,8 +1204,8 @@ impl WorkflowActionsApiImpl {
     /// Reset workflow actions for reinitialization, inside the initialize transaction.
     ///
     /// First deletes any recovery actions (created by `torc slurm regenerate`), then, for each
-    /// remaining action, clears the event-trigger armed flag (`trigger_count = 0`; initialize arms
-    /// `on_workflow_start` / `on_worker_*` again) and decides whether to **re-arm** it (clear
+    /// remaining action, clears the event-trigger armed flag (`trigger_count = 0`; the last
+    /// statement here arms `on_workflow_start` / `on_worker_*` again) and decides whether to **re-arm** it (clear
     /// `executed`/`state` so it can fire again in the new run) or **keep** its `executed`/`state`
     /// (including `suppressed`). A never-fired action keeps `executed = 0` either way.
     ///
@@ -1312,6 +1310,18 @@ impl WorkflowActionsApiImpl {
             );
         }
 
+        // The workflow has started and workers may start now: arm those event triggers here, in
+        // the initialize transaction, so an initialize that commits always leaves them armed.
+        sqlx::query(
+            "UPDATE workflow_action SET trigger_count = required_triggers \
+             WHERE workflow_id = ? \
+             AND trigger_type IN ('on_workflow_start', 'on_worker_start', 'on_worker_complete')",
+        )
+        .bind(workflow_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| database_error_with_msg(e, "Failed to arm workflow actions"))?;
+
         Ok(())
     }
 }
@@ -1382,7 +1392,7 @@ mod tests {
         assert!(gate_satisfied!().contains("IN (5, 6, 7, 8)"));
         // The SQL trigger that maintains unsatisfied_count must use the same status sets.
         let migration = include_str!(
-            "../../../torc-server/migrations/20261126000000_add_workflow_action_job.up.sql"
+            "../../../torc-server/migrations/20261130000000_on_jobs_complete_runnable_gates.up.sql"
         );
         assert!(migration.contains("NEW.status IN (0, 1)"));
         assert!(migration.contains("NEW.status NOT IN (5, 6, 7, 8)"));
