@@ -56,6 +56,31 @@ struct ConnectArgs {
     /// Remote working directory (shell syntax such as `~/work` or `$SCRATCH` works). Empty: home.
     #[serde(default)]
     workdir: String,
+    /// Login for a shared torc-server (TORC_USERNAME / TORC_PASSWORD). Blank: whatever the
+    /// shell profile where torc-dash runs sets.
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    password: String,
+}
+
+impl ConnectArgs {
+    /// The entered server login as (variable, value) pairs; empty when none was entered or the
+    /// server is private (it has no login).
+    fn login(&self) -> Result<Vec<(&'static str, &str)>, String> {
+        if self.standalone {
+            return Ok(Vec::new());
+        }
+        let vars = [
+            ("TORC_USERNAME", self.username.trim()),
+            ("TORC_PASSWORD", self.password.as_str()),
+        ];
+        // Each value travels as one line of ssh's stdin.
+        if vars.iter().any(|(_, v)| v.contains(['\n', '\r'])) {
+            return Err("The server user name and password cannot contain line breaks".into());
+        }
+        Ok(vars.into_iter().filter(|(_, v)| !v.is_empty()).collect())
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -321,9 +346,11 @@ fn start_tunnel(app: &AppHandle, args: &ConnectArgs) -> Result<String, String> {
     // A local torc-dash listens on TCP, where it requires a token; over SSH it uses a private
     // UNIX socket and needs none. Passed by environment so other users cannot read it from ps.
     let token = local.then(random_hex);
+    let login = args.login()?;
     let (mut cmd, what) = if let Some(token) = &token {
         let mut cmd = local_command(app, args, port)?;
         cmd.env("TORC_DASH_TOKEN", token);
+        cmd.envs(login.iter().copied());
         // Have the bundled torc-dash run the bundled tools, not whatever PATH finds.
         for (var, name) in [
             ("TORC_BIN", "torc"),
@@ -356,6 +383,18 @@ fn start_tunnel(app: &AppHandle, args: &ConnectArgs) -> Result<String, String> {
         .spawn()
         .map_err(|e| format!("Failed to run {what}: {e}"))?;
     let pid = child.id();
+    if !local && !login.is_empty() {
+        // The remote script reads these two lines before starting torc-dash. Sent on stdin, not
+        // in the command, so other users on the login node cannot read them from ps. The pipe
+        // stays open afterwards: closing it is what stops the remote torc-dash.
+        let value = |var| login.iter().find(|(k, _)| *k == var).map_or("", |(_, v)| v);
+        let lines = format!("{}\n{}\n", value("TORC_USERNAME"), value("TORC_PASSWORD"));
+        if let Err(e) = child.stdin.as_mut().unwrap().write_all(lines.as_bytes()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("Failed to send the server login to ssh: {e}"));
+        }
+    }
 
     // Drain output (ssh errors + torc-dash logs) so the pipes never fill; keep the tail and
     // pick up the port torc-dash reports.
@@ -594,6 +633,7 @@ fn ssh_command(state: &AppState, args: &ConnectArgs, port: u16) -> Result<Comman
             server_flags(args, sh_quote, || Ok("\"$HOME/torc-desktop.db\"".into()))?
         ),
         &socket,
+        !args.login()?.is_empty(),
     ))
     .env("SSH_ASKPASS", exe)
     .env("SSH_ASKPASS_REQUIRE", "force")
@@ -605,8 +645,10 @@ fn ssh_command(state: &AppState, args: &ConnectArgs, port: u16) -> Result<Comman
 
 /// One-line script for the remote login shell. Kept free of newlines and `!` so it also survives
 /// csh/tcsh login shells. torc-dash runs under `bash -l` so `module`/PATH setup is available; a
-/// watcher stops it when our ssh stdin closes (app quit or dropped connection).
-fn remote_command(setup: &str, workdir: &str, command: &str, socket: &str) -> String {
+/// watcher stops it when our ssh stdin closes (app quit or dropped connection). With `login`,
+/// the first two stdin lines are the torc-server user name and password (either may be empty,
+/// which leaves the profile's value alone).
+fn remote_command(setup: &str, workdir: &str, command: &str, socket: &str, login: bool) -> String {
     let setup = setup.trim().trim_end_matches(';').trim();
     let setup = if setup.is_empty() {
         String::new()
@@ -620,8 +662,15 @@ fn remote_command(setup: &str, workdir: &str, command: &str, socket: &str) -> St
     } else {
         format!("cd {workdir} || exit 1; ")
     };
+    // After the profile and before `setup`, so the entered login wins over the profile's.
+    let login = if login {
+        "IFS= read -r U; IFS= read -r P; [ -z \"$U\" ] || export TORC_USERNAME=\"$U\"; \
+         [ -z \"$P\" ] || export TORC_PASSWORD=\"$P\"; "
+    } else {
+        ""
+    };
     let script = format!(
-        "S={socket}; trap 'rm -f \"$S\"' EXIT; exec 3<&0; {cd}{setup}{command} --socket \"$S\" & \
+        "S={socket}; trap 'rm -f \"$S\"' EXIT; exec 3<&0; {login}{cd}{setup}{command} --socket \"$S\" & \
          pid=$(jobs -p %%); {{ cat <&3; kill $pid; }} >/dev/null 2>&1 & wait $pid",
         command = command.trim(),
     );
@@ -834,6 +883,7 @@ mod tests {
             "~/work",
             "torc-dash --standalone",
             "/tmp/x.sock",
+            false,
         );
         assert!(cmd.starts_with("bash -lc '"));
         assert!(
@@ -842,6 +892,67 @@ mod tests {
         assert!(!cmd.contains('\n') && !cmd.contains('!'));
         // The embedded single quotes from `trap` must be escaped for the outer quoting.
         assert!(cmd.contains(r"trap '\''rm -f"));
+        assert!(!cmd.contains("TORC_PASSWORD"));
+        let cmd = remote_command("", "", "torc-dash", "/tmp/x.sock", true);
+        assert!(!cmd.contains('\n') && !cmd.contains('!'));
+    }
+
+    /// Runs the real remote script: the login arrives on stdin, verbatim, and a blank user name
+    /// leaves the existing TORC_USERNAME alone.
+    #[cfg(unix)]
+    #[test]
+    fn remote_command_reads_login_from_stdin() {
+        let socket = std::env::temp_dir().join(format!("torc-desktop-test-{}", random_hex()));
+        let cmd = remote_command(
+            "",
+            "",
+            r#"sh -c 'printf "got=%s=%s=" "$TORC_USERNAME" "$TORC_PASSWORD"' x"#,
+            &socket.to_string_lossy(),
+            true,
+        );
+        let mut child = Command::new("sh")
+            .args(["-c", &cmd])
+            .env("TORC_USERNAME", "kept")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(b"\n p'\"$HOME \\n`id`\n").unwrap();
+        // Closing stdin stops the command (the watcher), so read its output first.
+        let mut out = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut out)
+            .unwrap();
+        drop(stdin);
+        child.wait().unwrap();
+        assert!(out.contains("got=kept= p'\"$HOME \\n`id`="), "{out}");
+    }
+
+    #[test]
+    fn login_by_choice() {
+        let args = |standalone, username: &str, password: &str| ConnectArgs {
+            mode: "ssh".into(),
+            host: String::new(),
+            setup: String::new(),
+            command: String::new(),
+            standalone,
+            server_url: String::new(),
+            workdir: String::new(),
+            username: username.into(),
+            password: password.into(),
+        };
+        assert!(args(false, " ", "").login().unwrap().is_empty());
+        assert!(args(true, "u", "p").login().unwrap().is_empty());
+        assert_eq!(
+            args(false, " u ", " p ").login().unwrap(),
+            [("TORC_USERNAME", "u"), ("TORC_PASSWORD", " p ")]
+        );
+        assert!(args(false, "u", "a\nb").login().is_err());
     }
 
     #[test]
@@ -868,6 +979,8 @@ mod tests {
             standalone,
             server_url: url.into(),
             workdir: String::new(),
+            username: String::new(),
+            password: String::new(),
         };
         let db = || Ok("DB".to_string());
         assert_eq!(server_flags(&args(false, " "), sh_quote, db).unwrap(), "");

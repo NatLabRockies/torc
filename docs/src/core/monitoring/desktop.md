@@ -72,10 +72,16 @@ In both modes, **Torc server** chooses which server the dashboard talks to:
   database is `~/torc-desktop.db` on the login node, or in the app's data folder locally
   (`~/Library/Application Support/com.github.natlabrockies.torc-desktop/torc.db` on macOS).
 
-If the shared server requires a login, set `TORC_PASSWORD` (and `TORC_USERNAME` if it differs from
-`USER`) where torc-dash runs: in `~/.bash_profile` on the login node, or in your login-shell profile
-locally (`~/.zprofile` for zsh; `~/.zshrc` is not read). See
+If the shared server requires a login, the recommended way is to set `TORC_PASSWORD` (and
+`TORC_USERNAME` if it differs from `USER`) where torc-dash runs: in `~/.bash_profile` on the login
+node, or in your login-shell profile locally (`~/.zprofile` for zsh; `~/.zshrc` is not read). The
+`torc` commands you run in a terminal then use the same login. See
 [Set Up Authentication](../how-to/set-up-authentication.md).
+
+Alternatively, open **Server login** under the shared server URL and enter a user name, a password,
+or both. They override the profile's `TORC_USERNAME` and `TORC_PASSWORD` for the dashboard and the
+commands it runs, for that session only. The user name is saved with the connection; the password is
+never saved, so you enter it each time you connect.
 
 The app remembers the form between launches.
 

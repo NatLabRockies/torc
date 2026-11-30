@@ -128,6 +128,23 @@ The connect page passes one of three choices to torc-dash (`server_flags`):
   `~/torc-desktop.db` on the login node or the app's data folder locally. Loopback-only, because a
   private server on a shared node must not be reachable by other users.
 
+## Server login
+
+The connect page can pass a torc-server user name and password (`ConnectArgs::login`), as an
+alternative to setting `TORC_USERNAME` and `TORC_PASSWORD` in the shell profile. Blank fields leave
+the profile's values in place.
+
+- **Local mode**: set in the environment of the local torc-dash, like the dashboard token.
+- **Remote mode**: written as the first two lines of ssh's stdin, which the app already holds open
+  for the watcher. The remote script reads them (`read -r`, so they are taken verbatim) and exports
+  the non-empty ones before the environment setup and torc-dash. They are never part of the ssh or
+  remote command line, where other users on the login node could read them from `ps`.
+
+The connect page saves the user name with the connection but keeps the password only in its input:
+profiles live in `localStorage` as plain JSON, which is no place for a password. Storing it in the
+OS keychain would avoid retyping it, at the cost of a new dependency per platform; the shell profile
+already covers that need.
+
 ## Downloads, file pickers, and notifications
 
 The window is created in `setup` (`"create": false` in `tauri.conf.json`) so it can have an

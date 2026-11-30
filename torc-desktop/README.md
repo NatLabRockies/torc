@@ -27,7 +27,9 @@ docs.
 ## Connect page and dashboard extras
 
 - Saved connections (named copies of the form) live in the connect page's `localStorage`
-  (`torc-desktop.profiles`), next to the last-used form (`torc-desktop.connection`).
+  (`torc-desktop.profiles`), next to the last-used form (`torc-desktop.connection`). The optional
+  torc-server password is not saved; it reaches a remote `torc-dash` over ssh's stdin, never the
+  command line.
 - Downloads from the dashboard go to a temporary file, then a native save dialog asks where to keep
   them (`on_download` in `main.rs`, tauri-plugin-dialog).
 - tauri-plugin-notification polyfills `window.Notification` for the dashboard's workflow-finished
