@@ -8,6 +8,8 @@ use std::thread;
 use std::time::Duration;
 use tempfile::TempDir;
 use torc::client::async_cli_command::AsyncCliCommand;
+#[cfg(unix)]
+use torc::client::async_cli_command::{ProcessTable, StopReason};
 use torc::client::job_runner::cleanup_job_stdio_files;
 use torc::client::workflow_spec::{ExecutionMode, StdioMode};
 use torc::models::{JobModel, JobStatus};
@@ -1409,4 +1411,495 @@ fn test_cleanup_stdio_files_retains_on_failure() {
     // Files should still exist.
     assert!(stdout.exists(), "stdout should be retained on failure");
     assert!(stderr.exists(), "stderr should be retained on failure");
+}
+
+// ============================================================================
+// Process tree termination
+// ============================================================================
+
+/// Start `command` in direct mode, as the job runner does.
+#[cfg(unix)]
+fn start_direct_job(job_id: i64, command: &str, temp_dir: &TempDir) -> AsyncCliCommand {
+    let mut async_cmd = AsyncCliCommand::new(create_test_job_model(1, job_id, command));
+    async_cmd
+        .start(
+            temp_dir.path(),
+            1, // workflow_id
+            1, // run_id
+            1, // attempt_id
+            None,
+            "http://localhost:8080/torc-service/v1",
+            None,
+            None, // effective_env
+            None, // gpu_visible_devices
+            true,
+            ExecutionMode::Direct,
+            false,
+            None,
+            None,
+            60,   // sigkill_headroom_seconds
+            None, // target_node
+            &StdioMode::Separate,
+            None, // submission_directory
+        )
+        .expect("Failed to start command");
+    async_cmd
+}
+
+/// Wait up to 10 seconds for the job to write a PID to each of `names` in `dir`.
+#[cfg(unix)]
+fn read_pids(dir: &Path, names: &[&str]) -> Vec<i32> {
+    names
+        .iter()
+        .map(|name| {
+            let path = dir.join(name);
+            for _ in 0..200 {
+                if let Some(pid) = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|pid| pid.trim().parse().ok())
+                {
+                    return pid;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            panic!("job did not write a PID to {}", path.display());
+        })
+        .collect()
+}
+
+/// True if the process exists. An unreaped zombie counts.
+#[cfg(unix)]
+fn process_exists(pid: i32) -> bool {
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// Poll `check_status()` until the job is complete. Panics after `timeout`.
+#[cfg(unix)]
+fn wait_until_complete(async_cmd: &mut AsyncCliCommand, timeout: Duration) {
+    let start = std::time::Instant::now();
+    while !async_cmd.is_complete {
+        assert!(
+            start.elapsed() < timeout,
+            "job_id={} is not complete after {:?}",
+            async_cmd.job_id,
+            timeout
+        );
+        async_cmd.check_status().expect("check_status failed");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Wait up to 5 seconds for every process to be gone. A process is a zombie until its new
+/// parent reaps it, so it can outlive the completion of its job for a moment.
+#[cfg(unix)]
+fn assert_all_gone(pids: &[i32]) {
+    for _ in 0..100 {
+        if !pids.iter().any(|pid| process_exists(*pid)) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    panic!("processes of the job are still running: {:?}", pids);
+}
+
+/// Shell -> child -> grandchild, with the PIDs of the last two written to `dir`.
+#[cfg(unix)]
+fn child_and_grandchild_command(dir: &Path) -> String {
+    format!(
+        "bash -c 'sleep 300 & echo $! > {0}/grandchild.pid; wait' & echo $! > {0}/child.pid; wait",
+        dir.display()
+    )
+}
+
+/// The termination signal reaches the children of the job's shell, not only the shell.
+#[rstest]
+#[cfg(unix)]
+#[case::child("sleep 300 & echo $! > {dir}/child.pid; wait", &["child.pid"])]
+#[case::child_and_grandchild(
+    "bash -c 'sleep 300 & echo $! > {dir}/grandchild.pid; wait' & echo $! > {dir}/child.pid; wait",
+    &["child.pid", "grandchild.pid"]
+)]
+fn test_request_stop_terminates_descendants(#[case] command: &str, #[case] pid_files: &[&str]) {
+    let temp_dir = create_temp_output_dir();
+    let command = command.replace("{dir}", temp_dir.path().to_str().unwrap());
+    let mut async_cmd = start_direct_job(1, &command, &temp_dir);
+    let pids = read_pids(temp_dir.path(), pid_files);
+
+    async_cmd.request_stop(StopReason::Cancel, "SIGTERM", Some(Duration::from_secs(30)));
+    wait_until_complete(&mut async_cmd, Duration::from_secs(10));
+
+    assert_eq!(async_cmd.stop_reason(), Some(StopReason::Cancel));
+    assert!(
+        !async_cmd.was_force_killed(),
+        "the job should exit on SIGTERM"
+    );
+    assert_all_gone(&pids);
+    let result = async_cmd.get_result(1, 1, 1, None);
+    assert_eq!(result.return_code, 143);
+    assert_eq!(result.status, JobStatus::Terminated);
+}
+
+/// A process tree that ignores the termination signal is sent SIGKILL at the deadline.
+#[rstest]
+#[cfg(unix)]
+fn test_request_stop_kills_tree_that_ignores_sigterm() {
+    let temp_dir = create_temp_output_dir();
+    // The child inherits the ignored SIGTERM. `ready` is written once the trap is set.
+    let command = format!(
+        "trap '' TERM; bash -c 'while true; do sleep 1; done' & echo $! > {0}/child.pid; \
+         touch {0}/ready; wait",
+        temp_dir.path().display()
+    );
+    let mut async_cmd = start_direct_job(1, &command, &temp_dir);
+    let pids = read_pids(temp_dir.path(), &["child.pid"]);
+    while !temp_dir.path().join("ready").exists() {
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    async_cmd.request_stop(
+        StopReason::Shutdown,
+        "SIGTERM",
+        Some(Duration::from_secs(3)),
+    );
+    thread::sleep(Duration::from_millis(500));
+    async_cmd.check_status().expect("check_status failed");
+    assert!(async_cmd.is_running, "the job should ignore SIGTERM");
+    assert!(process_exists(pids[0]));
+
+    wait_until_complete(&mut async_cmd, Duration::from_secs(10));
+    assert!(async_cmd.was_force_killed());
+    assert_all_gone(&pids);
+    assert_eq!(async_cmd.get_result(1, 1, 1, None).return_code, 137);
+}
+
+/// A grace period of zero sends SIGKILL at once.
+#[rstest]
+#[cfg(unix)]
+fn test_request_stop_with_zero_grace_kills_at_once() {
+    let temp_dir = create_temp_output_dir();
+    let command = child_and_grandchild_command(temp_dir.path());
+    let mut async_cmd = start_direct_job(1, &command, &temp_dir);
+    let pids = read_pids(temp_dir.path(), &["child.pid", "grandchild.pid"]);
+
+    async_cmd.request_stop(StopReason::Oom, "SIGKILL", Some(Duration::ZERO));
+    wait_until_complete(&mut async_cmd, Duration::from_secs(10));
+
+    assert!(async_cmd.was_force_killed());
+    assert_eq!(async_cmd.stop_reason(), Some(StopReason::Oom));
+    assert_all_gone(&pids);
+    assert_eq!(async_cmd.get_result(1, 1, 1, None).return_code, 137);
+}
+
+/// A second stop request brings the SIGKILL deadline forward and keeps the first reason.
+#[rstest]
+#[cfg(unix)]
+fn test_request_stop_twice_brings_deadline_forward() {
+    let temp_dir = create_temp_output_dir();
+    let command = format!(
+        "trap '' TERM; touch {}/ready; while true; do sleep 1; done",
+        temp_dir.path().display()
+    );
+    let mut async_cmd = start_direct_job(1, &command, &temp_dir);
+    while !temp_dir.path().join("ready").exists() {
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    async_cmd.request_stop(
+        StopReason::Shutdown,
+        "SIGTERM",
+        Some(Duration::from_secs(300)),
+    );
+    async_cmd.request_stop(StopReason::Cancel, "SIGKILL", Some(Duration::ZERO));
+    wait_until_complete(&mut async_cmd, Duration::from_secs(10));
+
+    assert!(async_cmd.was_force_killed());
+    assert_eq!(async_cmd.stop_reason(), Some(StopReason::Shutdown));
+}
+
+/// A job whose shell exits while a child still runs is not complete until the child is gone.
+/// The child gets the grace period to finish and is then stopped.
+#[rstest]
+#[cfg(unix)]
+fn test_job_that_exits_and_leaves_a_child_is_stopped_after_grace() {
+    let temp_dir = create_temp_output_dir();
+    let command = format!(
+        "sleep 300 & echo $! > {}/child.pid; exit 3",
+        temp_dir.path().display()
+    );
+    let mut async_cmd = start_direct_job(1, &command, &temp_dir);
+    async_cmd.set_termination("SIGTERM", Duration::from_secs(2));
+    let pids = read_pids(temp_dir.path(), &["child.pid"]);
+
+    thread::sleep(Duration::from_millis(700));
+    async_cmd.check_status().expect("check_status failed");
+    assert!(
+        !async_cmd.is_complete && process_exists(pids[0]),
+        "the child should get the grace period"
+    );
+
+    wait_until_complete(&mut async_cmd, Duration::from_secs(10));
+
+    assert_all_gone(&pids);
+    assert_eq!(async_cmd.stop_reason(), None);
+    let result = async_cmd.get_result(1, 1, 1, None);
+    // The job keeps the exit code and status of its shell.
+    assert_eq!(result.return_code, 3);
+    assert_eq!(result.status, JobStatus::Failed);
+}
+
+/// A process that outlives the job's shell to finish writing the output is not killed: the
+/// job completes when it is done. bash does not wait for a process substitution.
+#[rstest]
+#[cfg(unix)]
+fn test_job_waits_for_process_that_outlives_its_shell() {
+    let temp_dir = create_temp_output_dir();
+    let out = temp_dir.path().join("out.txt");
+    let command = format!("exec > >(sleep 1; cat > {}); echo data", out.display());
+    let mut async_cmd = start_direct_job(1, &command, &temp_dir);
+
+    wait_until_complete(&mut async_cmd, Duration::from_secs(10));
+
+    assert_eq!(
+        fs::read_to_string(&out).expect("the output was lost"),
+        "data\n"
+    );
+    let result = async_cmd.get_result(1, 1, 1, None);
+    assert_eq!(result.return_code, 0);
+    assert_eq!(result.status, JobStatus::Completed);
+}
+
+/// Several jobs can be stopped and checked with one shared process table.
+#[rstest]
+#[cfg(unix)]
+fn test_request_stop_with_shared_process_table() {
+    let dir1 = create_temp_output_dir();
+    let dir2 = create_temp_output_dir();
+    let mut job1 = start_direct_job(1, &child_and_grandchild_command(dir1.path()), &dir1);
+    let mut job2 = start_direct_job(2, &child_and_grandchild_command(dir2.path()), &dir2);
+    let mut pids = read_pids(dir1.path(), &["child.pid", "grandchild.pid"]);
+    pids.extend(read_pids(dir2.path(), &["child.pid", "grandchild.pid"]));
+
+    let mut processes = ProcessTable::default();
+    let grace = Some(Duration::from_secs(30));
+    job1.request_stop_with(StopReason::Cancel, "SIGTERM", grace, &mut processes);
+    job2.request_stop_with(StopReason::Cancel, "SIGTERM", grace, &mut processes);
+
+    let start = std::time::Instant::now();
+    while !(job1.is_complete && job2.is_complete) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "jobs are not complete"
+        );
+        let mut processes = ProcessTable::default();
+        job1.check_status_with(&mut processes)
+            .expect("check_status failed");
+        job2.check_status_with(&mut processes)
+            .expect("check_status failed");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_all_gone(&pids);
+}
+
+/// A descendant in a process group of its own (as an MPI launcher may create for each rank)
+/// is found through the job's session and stopped with the job, also when its parent is
+/// gone by then. `set -m` makes bash start the background command in a new group.
+#[rstest]
+#[cfg(unix)]
+fn test_request_stop_terminates_descendant_in_another_process_group() {
+    let temp_dir = create_temp_output_dir();
+    let command = format!(
+        "set -m; sleep 300 & echo $! > {}/escaped.pid; wait",
+        temp_dir.path().display()
+    );
+    let mut async_cmd = start_direct_job(1, &command, &temp_dir);
+    let pids = read_pids(temp_dir.path(), &["escaped.pid"]);
+    let job_pid = async_cmd.pid().expect("job has no PID") as i32;
+    assert_ne!(
+        unsafe { libc::getpgid(pids[0]) },
+        unsafe { libc::getpgid(job_pid) },
+        "the child should be in a process group of its own"
+    );
+
+    async_cmd.request_stop(StopReason::Cancel, "SIGTERM", Some(Duration::from_secs(30)));
+    wait_until_complete(&mut async_cmd, Duration::from_secs(10));
+
+    assert_all_gone(&pids);
+}
+
+/// The job is not complete while a process of its tree is alive, even after its shell was
+/// killed. Completion is what releases the job's resources in the runner.
+#[rstest]
+#[cfg(unix)]
+fn test_job_is_not_complete_while_a_descendant_is_alive() {
+    let temp_dir = create_temp_output_dir();
+    // The child ignores SIGTERM; the shell does not.
+    let command = format!(
+        "bash -c \"trap '' TERM; touch {0}/ready; while true; do sleep 1; done\" & \
+         echo $! > {0}/child.pid; wait",
+        temp_dir.path().display()
+    );
+    let mut async_cmd = start_direct_job(1, &command, &temp_dir);
+    let pids = read_pids(temp_dir.path(), &["child.pid"]);
+    while !temp_dir.path().join("ready").exists() {
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    async_cmd.request_stop(StopReason::Cancel, "SIGTERM", Some(Duration::from_secs(2)));
+    thread::sleep(Duration::from_millis(700));
+    async_cmd.check_status().expect("check_status failed");
+    assert!(
+        !async_cmd.is_complete,
+        "the job completed while its child was still running"
+    );
+    assert!(async_cmd.is_running);
+    assert!(process_exists(pids[0]));
+    assert!(async_cmd.next_stop_check().is_some());
+
+    wait_until_complete(&mut async_cmd, Duration::from_secs(10));
+    assert_all_gone(&pids);
+    // The shell exited on SIGTERM, so the job was not force-killed and keeps that exit code.
+    assert!(!async_cmd.was_force_killed());
+    assert_eq!(async_cmd.get_result(1, 1, 1, None).return_code, 143);
+}
+
+/// Stopping one job leaves the process tree of another job alone.
+#[rstest]
+#[cfg(unix)]
+fn test_request_stop_leaves_other_jobs_running() {
+    let dir1 = create_temp_output_dir();
+    let dir2 = create_temp_output_dir();
+    let mut job1 = start_direct_job(1, &child_and_grandchild_command(dir1.path()), &dir1);
+    let mut job2 = start_direct_job(2, &child_and_grandchild_command(dir2.path()), &dir2);
+    let pids1 = read_pids(dir1.path(), &["child.pid", "grandchild.pid"]);
+    let pids2 = read_pids(dir2.path(), &["child.pid", "grandchild.pid"]);
+
+    job1.request_stop(StopReason::Cancel, "SIGTERM", Some(Duration::from_secs(30)));
+    wait_until_complete(&mut job1, Duration::from_secs(10));
+    assert_all_gone(&pids1);
+
+    job2.check_status().expect("check_status failed");
+    assert!(job2.is_running, "the other job was stopped as well");
+    assert_eq!(job2.stop_reason(), None);
+    assert!(pids2.iter().all(|pid| process_exists(*pid)));
+
+    job2.request_stop(StopReason::Cancel, "SIGKILL", Some(Duration::ZERO));
+    wait_until_complete(&mut job2, Duration::from_secs(10));
+    assert_all_gone(&pids2);
+}
+
+/// Dropping a running job kills its process tree.
+#[rstest]
+#[cfg(unix)]
+fn test_drop_kills_process_tree() {
+    let temp_dir = create_temp_output_dir();
+    let command = child_and_grandchild_command(temp_dir.path());
+    let async_cmd = start_direct_job(1, &command, &temp_dir);
+    let pids = read_pids(temp_dir.path(), &["child.pid", "grandchild.pid"]);
+
+    drop(async_cmd);
+
+    assert_all_gone(&pids);
+}
+
+/// The job's shell leads a session of its own, so a signal to the runner's process group
+/// (Ctrl-C) does not reach it, it has no controlling terminal, and it reads no terminal input.
+#[rstest]
+#[cfg(unix)]
+fn test_job_runs_in_its_own_session_without_stdin() {
+    let temp_dir = create_temp_output_dir();
+    // `cat` returns at once on the empty stdin; it would block on an inherited terminal.
+    let command = format!("cat > {}/stdin.txt; sleep 300", temp_dir.path().display());
+    let mut async_cmd = start_direct_job(1, &command, &temp_dir);
+    let job_pid = async_cmd.pid().expect("job has no PID") as i32;
+
+    assert_eq!(unsafe { libc::getsid(job_pid) }, job_pid);
+    assert_eq!(unsafe { libc::getpgid(job_pid) }, job_pid);
+    assert_ne!(unsafe { libc::getpgid(job_pid) }, unsafe {
+        libc::getpgid(0)
+    });
+    let stdin_file = temp_dir.path().join("stdin.txt");
+    for _ in 0..100 {
+        if stdin_file.exists() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        fs::read_to_string(&stdin_file).expect("the job did not read its stdin"),
+        ""
+    );
+
+    async_cmd.request_stop(StopReason::Cancel, "SIGKILL", Some(Duration::ZERO));
+    wait_until_complete(&mut async_cmd, Duration::from_secs(10));
+}
+
+/// Manual test: stop a four-rank MPI job and check that no rank survives. Needs `mpirun`.
+///
+/// ```bash
+/// cargo nextest run --all-features --run-ignored only \
+///     -E 'test(test_request_stop_terminates_mpi_ranks)'
+/// ```
+#[rstest]
+#[cfg(unix)]
+#[ignore = "needs mpirun"]
+fn test_request_stop_terminates_mpi_ranks() {
+    let temp_dir = create_temp_output_dir();
+    let command = format!(
+        "mpirun -np 4 bash -c 'echo $$ >> {}/ranks.pid; exec sleep 300'",
+        temp_dir.path().display()
+    );
+    let mut async_cmd = start_direct_job(1, &command, &temp_dir);
+    let ranks_file = temp_dir.path().join("ranks.pid");
+    let mut pids: Vec<i32> = Vec::new();
+    for _ in 0..200 {
+        pids = fs::read_to_string(&ranks_file)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|pid| pid.trim().parse().ok())
+            .collect();
+        if pids.len() == 4 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(pids.len(), 4, "mpirun did not start four ranks");
+    assert!(pids.iter().all(|pid| process_exists(*pid)));
+
+    async_cmd.request_stop(StopReason::Cancel, "SIGTERM", Some(Duration::from_secs(10)));
+    wait_until_complete(&mut async_cmd, Duration::from_secs(30));
+
+    assert_all_gone(&pids);
+}
+
+/// A descendant that started a session of its own is not in the job's session or process
+/// group. It is found through its parent if the parent outlives the signal for a moment, as
+/// a launcher that shuts its children down does. Here the shell's trap keeps it running.
+#[rstest]
+#[cfg(unix)]
+fn test_request_stop_terminates_descendant_in_another_session() {
+    let temp_dir = create_temp_output_dir();
+    let command = format!(
+        "trap 'sleep 2' TERM; setsid sleep 300 & echo $! > {}/escaped.pid; wait",
+        temp_dir.path().display()
+    );
+    let mut async_cmd = start_direct_job(1, &command, &temp_dir);
+    let pids = read_pids(temp_dir.path(), &["escaped.pid"]);
+    let job_pid = async_cmd.pid().expect("job has no PID") as i32;
+    // `setsid` runs in the child after the PID was written.
+    for _ in 0..100 {
+        if unsafe { libc::getsid(pids[0]) } == pids[0] {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_ne!(
+        unsafe { libc::getsid(pids[0]) },
+        unsafe { libc::getsid(job_pid) },
+        "the child should be in a session of its own"
+    );
+
+    async_cmd.request_stop(StopReason::Cancel, "SIGTERM", Some(Duration::from_secs(30)));
+    wait_until_complete(&mut async_cmd, Duration::from_secs(10));
+
+    assert_all_gone(&pids);
 }

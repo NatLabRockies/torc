@@ -56,7 +56,8 @@ stateDiagram-v2
 - **running** (4) - Claimed by a runner and executing
 - **completed** (5) - Finished successfully (exit code 0)
 - **failed** (6) - Finished with error (exit code != 0)
-- **canceled** (7) - Explicitly canceled by user or torc. Never executed.
+- **canceled** (7) - Explicitly canceled by user or torc. A job that was running when its workflow
+  was canceled is stopped.
 - **terminated** (8) - Explicitly terminated by system, such as at wall-time timeout
 - **pending_failed** (10) - Job failed without a matching failure handler. Awaiting AI-assisted
   classification to determine if the error is transient (retry) or permanent (fail). See

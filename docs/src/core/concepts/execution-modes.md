@@ -69,14 +69,80 @@ integration.
 When `limit_resources: true` (the default), Torc enforces resource limits:
 
 - **Memory limits**: The resource monitor periodically samples job memory usage. If a job exceeds
-  its configured memory limit, Torc sends SIGKILL and sets the exit code to `oom_exit_code` (default
-  137).
+  its configured memory limit, Torc sends SIGKILL to the job's process tree and sets the exit code
+  to `oom_exit_code` (default 137).
 
 - **CPU limits**: CPU counts are tracked for job scheduling but not enforced at the process level.
   Jobs may use more CPUs than requested.
 
 - **GPU allocation**: GPU counts are tracked for scheduling. In direct mode, GPU access depends on
   system configuration (e.g., `CUDA_VISIBLE_DEVICES`).
+
+### Process Tree Termination
+
+On Linux and macOS, Torc starts each job in its own session and process group. When it stops a job,
+the signal goes to the whole process tree: the job's shell and everything the shell started, such as
+an MPI launcher and its ranks. Stopping only the shell would leave those processes running.
+
+A job is stopped when the workflow is canceled, when the job runner reaches its `end_time` or
+receives a termination signal, and when the job exceeds its memory limit. In each case:
+
+1. Torc sends `termination_signal` (default SIGTERM) to the process tree. A job over its memory
+   limit skips this step.
+2. After `sigterm_lead_seconds` (default 30), Torc sends SIGKILL to the processes that are left.
+   With `sigterm_lead_seconds: 0` it sends SIGKILL at once.
+3. When no process of the tree is left, Torc records the job's result and releases its CPUs, memory,
+   and GPUs. Until then the job counts as running, so the runner starts no other job on those
+   resources.
+
+A launcher may put the processes it starts into process groups of their own. Torc finds those
+through the job's session and through their parent process, and signals them as well.
+
+A job is also not finished while processes it started are still running after its shell exited, for
+example a process that still writes the job's output. Torc gives them `sigterm_lead_seconds` to
+finish, then sends `termination_signal`, and SIGKILL after another `sigterm_lead_seconds`. Only then
+does it record the result. The job keeps the exit code of its shell. To keep a process running after
+its job, start it outside the job; `nohup` and `&` inside the job do not detach it.
+
+A job that Torc stopped is checked for its output files like any other job. If it exits with code 0
+on the termination signal but has not written the files it declares, it is recorded as `failed`.
+
+Limits:
+
+- A process that started a session of its own (for example with `setsid`) is stopped only if its
+  parent is still running right after the signal, as a launcher that shuts its children down is. A
+  daemon whose parent has exited is not found and keeps running.
+- A process can survive SIGKILL for a while, for example when it is blocked on a hung filesystem.
+  The job stays `running` and keeps its resources until the process is gone. A job runner that is
+  exiting waits 30 seconds for such a process, then exits and leaves the job `running`.
+- CPU counts are not enforced. Stopping a job frees the CPUs it used; it does not limit how many
+  threads the job starts while it runs.
+- On Windows only the job's own process is stopped.
+
+### Signals to the Job Runner
+
+`torc run` handles SIGTERM, SIGINT (Ctrl-C), and SIGHUP (closed terminal) the same way: it stops its
+jobs as described above, records them, and exits. Jobs do not get Ctrl-C from the terminal
+themselves, because they are not in the runner's process group. A signal that is ignored when
+`torc run` starts stays ignored, so `nohup torc run` and a `torc run &` in a script work as
+expected.
+
+After SIGINT or SIGHUP, `torc run` ends by that signal once its jobs are stopped and recorded, as a
+program without a handler does. A shell script that runs `torc run` therefore stops at Ctrl-C
+instead of going on to its next command. After SIGTERM, `torc run` exits with code 0.
+
+A second signal ends the grace period: the runner sends SIGKILL to its jobs without waiting for
+`sigterm_lead_seconds`.
+
+If the server is unreachable when the signal arrives, the runner still stops its jobs and exits
+without waiting for the server. It cannot record the jobs, so they stay `running` on the server
+until `torc recover` or `torc workflows sync-status` cleans them up.
+
+A job runner killed with SIGKILL cannot stop its jobs. They keep running, and stay `running` on the
+server until `torc recover` or `torc workflows sync-status` cleans them up.
+
+Jobs have no terminal: their standard input is empty, and opening `/dev/tty` fails. A job that needs
+a terminal cannot run under `torc run`.
 
 ### Termination Timeline
 
@@ -95,6 +161,9 @@ end_time - sigkill_headroom:                 Send SIGKILL to remaining jobs
 end_time:                                    Job runner exits
 ```
 
+When all jobs exit before `sigterm_lead_seconds` is over, the runner does not wait for the rest of
+it.
+
 This gives jobs time to:
 
 1. Receive SIGTERM and perform graceful cleanup (checkpoint, flush buffers)
@@ -107,9 +176,12 @@ The resource monitor runs in a background thread, sampling job memory usage at t
 interval (default: 1 second in `time_series` mode). When a job's memory exceeds its limit:
 
 1. An OOM violation is detected and logged
-2. SIGKILL is sent to the job process
+2. SIGKILL is sent to the job's process tree
 3. The exit code is set to `oom_exit_code` (default: 137 = 128 + SIGKILL)
 4. Job status is set to `Failed`
+
+The memory of a job is the sum over its process tree, so a job whose shell is small but whose
+children are large is detected as well.
 
 OOM detection requires:
 

@@ -1074,23 +1074,20 @@ fn flush_pending_samples(
     pending_system.clear();
 }
 
-/// Collect CPU and memory stats for a process and all its children
-fn collect_process_tree_stats(root_pid: u32, sys: &System) -> (f64, u64, usize) {
-    let mut pids_to_check = vec![Pid::from(root_pid as usize)];
+/// Return `roots` and all their descendants, found by following parent PIDs in `sys`.
+///
+/// A process whose parent exited is reparented and drops out of the walk. Also used to stop a
+/// job's process tree, see `AsyncCliCommand::request_stop`.
+pub(crate) fn process_tree_pids(roots: &[Pid], sys: &System) -> HashSet<Pid> {
+    let mut pids_to_check = roots.to_vec();
     let mut visited = HashSet::new();
-    let mut total_cpu = 0.0;
-    let mut total_memory = 0;
 
     while let Some(pid) = pids_to_check.pop() {
-        if visited.contains(&pid) {
+        if !visited.insert(pid) {
             continue;
         }
-        visited.insert(pid);
 
-        if let Some(process) = sys.process(pid) {
-            total_cpu += process.cpu_usage() as f64;
-            total_memory += process.memory(); // sysinfo already gives bytes
-
+        if sys.process(pid).is_some() {
             // Find all children of this process
             for (child_pid, child_proc) in sys.processes() {
                 if child_proc.parent() == Some(pid) && !visited.contains(child_pid) {
@@ -1100,7 +1097,21 @@ fn collect_process_tree_stats(root_pid: u32, sys: &System) -> (f64, u64, usize) 
         }
     }
 
-    (total_cpu, total_memory, visited.len())
+    visited
+}
+
+/// Collect CPU and memory stats for a process and all its children
+fn collect_process_tree_stats(root_pid: u32, sys: &System) -> (f64, u64, usize) {
+    let pids = process_tree_pids(&[Pid::from(root_pid as usize)], sys);
+    let mut total_cpu = 0.0;
+    let mut total_memory = 0;
+
+    for process in pids.iter().filter_map(|pid| sys.process(*pid)) {
+        total_cpu += process.cpu_usage() as f64;
+        total_memory += process.memory(); // sysinfo already gives bytes
+    }
+
+    (total_cpu, total_memory, pids.len())
 }
 
 /// Discover the numeric step ID for a named step, retrying a few times for Slurm registration.

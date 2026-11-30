@@ -13,10 +13,17 @@
 //! 1. **Signal Registration**: External code (e.g., `torc-slurm-job-runner`) registers a signal
 //!    handler that sets the termination flag via [`JobRunner::get_termination_flag()`].
 //!
-//! 2. **Graceful Shutdown**: When the flag is set, the main loop detects it and calls
-//!    [`JobRunner::terminate_jobs()`], which sends SIGTERM to all running jobs, waits for
-//!    them to exit, and sets job status to `JobStatus::Completed` (if exit code is 0) or
-//!    `JobStatus::Terminated` (if exit code is non-zero).
+//! 2. **Graceful Shutdown**: When the flag is set, the main loop detects it and stops all
+//!    running jobs: it sends the termination signal, waits for them to exit, and sets job
+//!    status to `JobStatus::Completed` (if exit code is 0) or `JobStatus::Terminated` (if
+//!    exit code is non-zero).
+//!
+//! # Stopping Jobs
+//!
+//! Every stop (workflow cancel, end time, memory limit, shutdown) goes through
+//! [`AsyncCliCommand::request_stop()`]. In direct mode it signals the whole process tree of
+//! the job and sends SIGKILL after `sigterm_lead_seconds`. A job is reported, and its
+//! resources are released, only when no process of its tree is left.
 //!
 //! # Per-Step Timeout via srun
 //!
@@ -32,12 +39,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::client::apis;
 use crate::client::apis::configuration::Configuration;
-use crate::client::async_cli_command::AsyncCliCommand;
+use crate::client::async_cli_command::{AsyncCliCommand, ProcessTable, StopReason};
 use crate::client::offline_journal::{FLUSH_BATCH_SIZE, OfflineJournal};
 use crate::client::resource_correction::format_duration_iso8601;
 use crate::client::resource_monitor::{ResourceMonitor, SystemMetricsSummary};
@@ -162,6 +168,15 @@ const IDLE_BACKOFF_CAP_SECS: f64 = 30.0;
 /// untriggered action is one gated on work this node is not doing, and holding
 /// the allocation open for it wastes the rest of the walltime.
 const ACTION_TRIGGER_GRACE_SECONDS: u64 = 120;
+
+/// How long an exiting runner waits for the processes of a job after it sent SIGKILL. A
+/// process can survive SIGKILL for a while (blocked in the kernel, for example on a hung
+/// filesystem). Shorter than the default `sigkill_headroom_seconds`, so a runner that
+/// stops its jobs at its end time still exits before that time.
+const STOP_EXIT_WAIT: Duration = Duration::from_secs(30);
+
+/// Longest wait between two checks of the jobs that an exiting runner is stopping.
+const STOP_EXIT_POLL: Duration = Duration::from_secs(1);
 
 /// What the workflow's actions imply about whether an idle runner should stay
 /// alive. See [`JobRunner::pending_action_state`].
@@ -499,8 +514,7 @@ impl std::error::Error for JobRunnerApiError {}
 /// approaching walltime). See the module-level documentation for signal handler setup.
 ///
 /// When termination is requested:
-/// - Jobs with `supports_termination = true` receive SIGTERM (graceful shutdown)
-/// - Jobs with `supports_termination = false` receive SIGKILL (immediate kill)
+/// - Jobs receive the termination signal, then SIGKILL after `sigterm_lead_seconds`
 /// - Jobs that exit cleanly (exit code 0) are set to `JobStatus::Completed`
 /// - Jobs that crash or are force-killed are set to `JobStatus::Terminated`
 #[allow(dead_code)]
@@ -560,8 +574,11 @@ pub struct JobRunner {
     execution_config: ExecutionConfig,
     rules: ComputeNodeRules,
     resource_monitor: Option<ResourceMonitor>,
-    /// Flag set when SIGTERM is received. Shared with signal handler.
+    /// Flag set when a termination signal is received. Shared with signal handler.
     termination_requested: Arc<AtomicBool>,
+    /// Flag set when a second termination signal is received: stop waiting for the jobs to
+    /// exit and send SIGKILL. Shared with signal handler.
+    kill_requested: Arc<AtomicBool>,
     /// Notified when SIGCHLD fires (or termination is requested) so the main
     /// loop can wake from its idle wait without waiting for the full
     /// `job_completion_poll_interval`. Shared with signal-handler threads.
@@ -934,6 +951,7 @@ impl JobRunner {
             rules,
             resource_monitor,
             termination_requested: Arc::new(AtomicBool::new(false)),
+            kill_requested: Arc::new(AtomicBool::new(false)),
             wakeup: Wakeup::new(),
             last_job_claimed_time: None,
             stale_run: false,
@@ -1057,7 +1075,10 @@ impl JobRunner {
         F: FnMut() -> Result<T, E>,
         E: std::fmt::Display,
     {
-        utils::send_with_retries(
+        // A runner that was told to stop must not wait out the retry window for a server
+        // that is down. Slurm mode keeps waiting: its runner ends at the walltime anyway.
+        let direct_mode = self.execution_config.effective_mode() == ExecutionMode::Direct;
+        utils::send_with_retries_until(
             &self.config,
             || {
                 api_call().map_err(|err| {
@@ -1065,6 +1086,7 @@ impl JobRunner {
                 })
             },
             self.rules.compute_node_wait_for_healthy_database_minutes,
+            || direct_mode && self.is_termination_requested(),
         )
     }
 
@@ -1155,6 +1177,15 @@ impl JobRunner {
     /// ```
     pub fn get_termination_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.termination_requested)
+    }
+
+    /// Returns a clone of the kill flag for use in signal handlers.
+    ///
+    /// Set it when a termination signal arrives after the termination flag is already set.
+    /// The runner then sends SIGKILL to the jobs it is stopping instead of waiting for
+    /// `sigterm_lead_seconds`.
+    pub fn get_kill_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.kill_requested)
     }
 
     /// Returns a clone of the wakeup primitive for use by signal-handler
@@ -1302,7 +1333,7 @@ impl JobRunner {
                     Ok(response) => {
                         if response.is_canceled {
                             info!("Workflow canceled workflow_id={}", self.workflow_id);
-                            self.cancel_jobs();
+                            self.stop_jobs(StopReason::Cancel);
                             break;
                         }
                         if response.is_complete {
@@ -1329,7 +1360,7 @@ impl JobRunner {
                                 "Failed to check workflow completion after retries: {}",
                                 retry_err
                             );
-                            self.kill_running_jobs();
+                            self.stop_jobs_of_failed_runner();
                             return Err(format!(
                                 "Unable to check workflow completion: {}",
                                 retry_err
@@ -1356,7 +1387,7 @@ impl JobRunner {
                         self.enter_drain_mode();
                         0
                     } else {
-                        self.kill_running_jobs();
+                        self.stop_jobs_of_failed_runner();
                         return Err(e);
                     }
                 }
@@ -1364,12 +1395,8 @@ impl JobRunner {
             if completions > 0 {
                 self.last_completion_time = Some(Instant::now());
             }
-            if self.execution_config.limit_resources()
-                && exec_mode == ExecutionMode::Direct
-                && let Err(e) = self.handle_oom_violations()
-            {
-                self.kill_running_jobs();
-                return Err(e);
+            if self.execution_config.limit_resources() && exec_mode == ExecutionMode::Direct {
+                self.handle_oom_violations();
             }
             // While offline we never claim new jobs (claiming requires the
             // server's write lock to avoid double-allocation across nodes) and
@@ -1485,6 +1512,11 @@ impl JobRunner {
             } else {
                 self.current_poll_interval
             };
+            // A job that is being stopped needs a check at its SIGKILL deadline, and again
+            // until its process tree is gone. Neither is announced by SIGCHLD.
+            let wait_secs = self
+                .next_stop_check()
+                .map_or(wait_secs, |next| wait_secs.min(next.as_secs_f64()));
             let notified = if completions == 0 {
                 self.wakeup
                     .wait_with_timeout(Duration::from_secs_f64(wait_secs))
@@ -1519,8 +1551,8 @@ impl JobRunner {
             }
 
             if self.is_termination_requested() {
-                info!("Termination requested (SIGTERM received). Terminating jobs.");
-                self.terminate_jobs();
+                info!("Termination requested (signal received). Terminating jobs.");
+                self.stop_jobs(StopReason::Shutdown);
                 break;
             }
 
@@ -1538,7 +1570,7 @@ impl JobRunner {
                             self.execution_config.sigterm_lead_seconds(),
                             self.execution_config.sigkill_headroom_seconds()
                         );
-                        self.terminate_jobs();
+                        self.stop_jobs(StopReason::Timeout);
                         break;
                     }
                 } else if Utc::now() >= end_time_dt {
@@ -1547,7 +1579,7 @@ impl JobRunner {
                         workflow_id={} end_time={}",
                         self.workflow_id, end_time_dt
                     );
-                    self.terminate_jobs();
+                    self.stop_jobs(StopReason::Timeout);
                     break;
                 }
             }
@@ -1730,7 +1762,7 @@ impl JobRunner {
         ));
     }
 
-    /// Kill all running child processes without making any API calls.
+    /// Kill all running jobs without making any API calls.
     ///
     /// Used when the server is unreachable or this runner's run is stale.
     /// Jobs are left in their current server-side status. For a stale run the
@@ -1738,6 +1770,9 @@ impl JobRunner {
     /// uninitialized). Any other job left "running" stays running until
     /// `POST /compute_nodes/{id}/fail` fails it or orphan cleanup
     /// (`torc recover`, `torc workflows sync-status`) runs.
+    ///
+    /// In direct mode, waits up to [`STOP_EXIT_WAIT`] for the process trees of the jobs to
+    /// be gone, so the runner does not leave processes behind.
     fn kill_running_jobs(&mut self) {
         if self.running_jobs.is_empty() {
             return;
@@ -1747,12 +1782,30 @@ impl JobRunner {
             self.running_jobs.len(),
             self.workflow_id
         );
-        for (job_id, async_job) in self.running_jobs.iter_mut() {
-            if let Err(e) = async_job.send_sigkill() {
-                warn!(
-                    "Failed to SIGKILL job workflow_id={} job_id={}: {}",
-                    self.workflow_id, job_id, e
-                );
+        let mut processes = ProcessTable::default();
+        for async_job in self.running_jobs.values_mut() {
+            async_job.request_stop_with(
+                StopReason::Shutdown,
+                "SIGKILL",
+                Some(Duration::ZERO),
+                &mut processes,
+            );
+        }
+        if self.execution_config.effective_mode() != ExecutionMode::Direct {
+            return;
+        }
+        loop {
+            let mut processes = ProcessTable::default();
+            for (job_id, async_job) in self.running_jobs.iter_mut() {
+                if let Err(e) = async_job.check_status_with(&mut processes) {
+                    warn!(
+                        "Failed to check killed job workflow_id={} job_id={}: {}",
+                        self.workflow_id, job_id, e
+                    );
+                }
+            }
+            if !self.wait_for_stopping_jobs() {
+                break;
             }
         }
     }
@@ -2107,40 +2160,19 @@ impl JobRunner {
         }
     }
 
-    /// Cancel all running jobs and handle completions.
-    fn cancel_jobs(&mut self) {
-        let mut results = Vec::new();
-        for (job_id, async_job) in self.running_jobs.iter_mut() {
-            info!(
-                "Job canceling workflow_id={} job_id={}",
-                self.workflow_id, job_id
-            );
-            let _ = async_job.cancel();
-        }
-        for (job_id, async_job) in self.running_jobs.iter_mut() {
-            let _ = match async_job.wait_for_completion() {
-                Ok(_) => {
-                    let attempt_id = async_job.job.attempt_id.unwrap_or(1);
-                    let result = async_job.get_result(
-                        self.run_id,
-                        attempt_id,
-                        self.compute_node_id,
-                        self.resource_monitor.as_ref(),
-                    );
-                    results.push((*job_id, result));
-                    Ok(())
-                }
-                Err(e) => {
-                    error!("Error waiting for job {}: {}", job_id, e);
-                    Err(e)
-                }
-            };
-        }
-        if let Err(e) = self.handle_completions_batch(results) {
-            error!(
-                "Failed to record canceled job completions workflow_id={}: {}",
-                self.workflow_id, e
-            );
+    /// Stop the jobs of a runner that cannot go on because the server is unreachable.
+    ///
+    /// The results cannot be recorded, so the jobs are killed. A runner that is shutting
+    /// down on a signal still gives them the grace period first: the user asked for a
+    /// shutdown, and the unreachable server is no reason to skip the cleanup of the jobs.
+    /// Slurm mode keeps the kill, as `srun` handles the termination timeline there.
+    fn stop_jobs_of_failed_runner(&mut self) {
+        if self.is_termination_requested()
+            && self.execution_config.effective_mode() == ExecutionMode::Direct
+        {
+            self.stop_jobs(StopReason::Shutdown);
+        } else {
+            self.kill_running_jobs();
         }
     }
 
@@ -2149,7 +2181,7 @@ impl JobRunner {
     /// The runner begins graceful termination at:
     /// `end_time - sigkill_headroom_seconds - sigterm_lead_seconds`
     ///
-    /// This allows `terminate_jobs()` to send the configured termination signal first,
+    /// This allows `stop_jobs()` to send the configured termination signal first,
     /// then wait `sigterm_lead_seconds`, and finally send SIGKILL at the configured
     /// `sigkill_headroom_seconds` boundary.
     fn direct_mode_timeout_start_time(&self, end_time: DateTime<Utc>) -> DateTime<Utc> {
@@ -2158,173 +2190,140 @@ impl JobRunner {
         end_time - chrono::Duration::seconds(total_lead)
     }
 
-    /// Terminates all running jobs and reports results to the server.
+    /// The signal to stop a job with, and how long to wait before SIGKILL (`None`: never).
     ///
-    /// This method performs a three-phase termination:
+    /// In direct mode the runner manages the termination timeline itself: it sends the
+    /// configured termination signal (default SIGTERM) and then SIGKILL after
+    /// `sigterm_lead_seconds` (default 30). A job over its memory limit gets no grace
+    /// period. In Slurm mode the signal goes to the `srun` wrapper and srun handles the
+    /// termination timeline.
+    fn stop_signal_and_grace(&self, reason: StopReason) -> (String, Option<Duration>) {
+        let kill_now = ("SIGKILL".to_string(), Some(Duration::ZERO));
+        if self.execution_config.effective_mode() == ExecutionMode::Direct {
+            if reason == StopReason::Oom {
+                return kill_now;
+            }
+            let lead_seconds = self.execution_config.sigterm_lead_seconds().max(0) as u64;
+            (
+                self.execution_config.termination_signal().to_string(),
+                Some(Duration::from_secs(lead_seconds)),
+            )
+        } else if reason == StopReason::Cancel {
+            kill_now
+        } else {
+            ("SIGTERM".to_string(), None)
+        }
+    }
+
+    /// Stops all running jobs and reports results to the server.
     ///
-    /// 1. **Signal Phase**: Send termination signals to all running jobs
-    ///    - Jobs with `supports_termination = true` receive SIGTERM, allowing graceful cleanup
-    ///    - Jobs with `supports_termination = false` (or unset) receive SIGKILL for immediate termination
+    /// 1. **Signal Phase**: Request the stop of every running job, see
+    ///    [`Self::stop_signal_and_grace`].
     ///
-    /// 2. **Wait Phase**: Wait for all jobs to exit and collect their exit codes
-    ///    - Exit codes are captured, including negative values for signal-terminated processes
+    /// 2. **Wait Phase**: Wait until the process tree of every job is gone. A second
+    ///    termination signal to the runner ends the grace period and sends SIGKILL.
     ///
-    /// 3. **Completion Phase**: Report results to the server
-    ///    - Jobs that exited cleanly (exit code 0) are set to `JobStatus::Completed`
-    ///    - Jobs that crashed or were force-killed are set to `JobStatus::Terminated`
-    ///    - Results include execution time and resource metrics (if monitoring is enabled)
+    /// 3. **Completion Phase**: Report results to the server, see [`apply_stop_result`].
+    ///    Results include execution time and resource metrics (if monitoring is enabled)
     ///
-    /// Terminates all running jobs with a graceful shutdown timeline.
+    /// A job whose processes survive SIGKILL for [`STOP_EXIT_WAIT`] is given up: it is not
+    /// reported and stays `running` on the server.
     ///
-    /// The termination timeline (for direct mode) is:
-    /// 1. Send termination signal (configurable, default SIGTERM) to all jobs
-    /// 2. Wait `sigterm_lead_seconds` (default 30) for jobs to exit gracefully
-    /// 3. Send SIGKILL to any jobs still running
-    /// 4. Wait for all jobs to complete
-    ///
-    /// In Slurm mode, srun handles the termination timeline, so we just send SIGTERM.
-    ///
-    /// Called automatically by `run_worker()` when:
-    /// - The termination flag is set (typically by a SIGTERM signal handler)
+    /// Called by `run_worker()` when:
+    /// - The workflow was canceled
+    /// - The termination flag is set (typically by a signal handler)
     /// - The compute node's end time is reached
-    fn terminate_jobs(&mut self) {
+    fn stop_jobs(&mut self, reason: StopReason) {
         if self.running_jobs.is_empty() {
-            debug!("No running jobs to terminate");
+            debug!("No running jobs to stop");
             return;
         }
 
         info!(
-            "Jobs terminating workflow_id={} count={}",
+            "Jobs stopping workflow_id={} count={} reason={:?}",
             self.workflow_id,
-            self.running_jobs.len()
+            self.running_jobs.len(),
+            reason
         );
+        let (signal, grace) = self.stop_signal_and_grace(reason);
+        // One process table for all jobs: listing the processes once per job would delay
+        // the signal to the last job by the time it takes to list them for all the others.
+        let mut processes = ProcessTable::default();
+        for async_job in self.running_jobs.values_mut() {
+            async_job.request_stop_with(reason, &signal, grace, &mut processes);
+        }
 
-        // Track which jobs were force-killed (did not respond to the graceful signal).
-        // These get the configured timeout_exit_code; jobs that exited on their own
-        // keep their actual exit code.
-        let mut force_killed: std::collections::HashSet<i64> = std::collections::HashSet::new();
-
-        // In direct mode, we manage the termination timeline ourselves.
-        // In Slurm mode, we SIGTERM the srun wrapper processes so they exit
-        // promptly rather than blocking wait_for_completion() indefinitely.
-        if self.execution_config.effective_mode() == ExecutionMode::Direct {
-            let termination_signal = self.execution_config.termination_signal();
-            let sigterm_lead_seconds = self.execution_config.sigterm_lead_seconds();
-
-            // First pass: send termination signal to all running jobs
-            for (job_id, async_job) in self.running_jobs.iter_mut() {
+        let mut kill_sent = false;
+        loop {
+            if !kill_sent && self.kill_requested.load(Ordering::SeqCst) {
                 info!(
-                    "Sending signal={} workflow_id={} job_id={}",
-                    termination_signal, self.workflow_id, job_id
+                    "Second termination signal received. Killing jobs workflow_id={}",
+                    self.workflow_id
                 );
-                if let Err(e) = async_job.send_signal(termination_signal) {
-                    warn!(
-                        "Failed to send signal={} workflow_id={} job_id={} error={}",
-                        termination_signal, self.workflow_id, job_id, e
-                    );
-                }
-            }
-
-            // Wait for graceful termination before sending SIGKILL
-            if sigterm_lead_seconds > 0 {
-                info!(
-                    "Waiting {}s for graceful termination before SIGKILL",
-                    sigterm_lead_seconds
-                );
-                thread::sleep(Duration::from_secs(sigterm_lead_seconds as u64));
-
-                // Check which jobs exited gracefully during the wait
+                let mut processes = ProcessTable::default();
                 for async_job in self.running_jobs.values_mut() {
-                    let _ = async_job.check_status();
-                }
-
-                // Send SIGKILL to any jobs still running
-                for (job_id, async_job) in self.running_jobs.iter_mut() {
-                    if async_job.is_running {
-                        info!(
-                            "Job SIGKILL workflow_id={} job_id={}",
-                            self.workflow_id, job_id
-                        );
-                        force_killed.insert(*job_id);
-                        if let Err(e) = async_job.send_sigkill() {
-                            warn!(
-                                "Job SIGKILL failed workflow_id={} job_id={} error={}",
-                                self.workflow_id, job_id, e
-                            );
-                        }
-                    }
-                }
-            }
-        } else {
-            // Slurm mode: send SIGTERM to srun wrapper processes so they
-            // exit and don't block wait_for_completion() indefinitely.
-            for (job_id, async_job) in self.running_jobs.iter_mut() {
-                info!(
-                    "Job SIGTERM (srun) workflow_id={} job_id={}",
-                    self.workflow_id, job_id
-                );
-                if let Err(e) = async_job.terminate() {
-                    warn!(
-                        "Job SIGTERM (srun) failed workflow_id={} job_id={} error={}",
-                        self.workflow_id, job_id, e
+                    async_job.request_stop_with(
+                        reason,
+                        "SIGKILL",
+                        Some(Duration::ZERO),
+                        &mut processes,
                     );
                 }
+                kill_sent = true;
+            }
+            // Reports each job once its process tree is gone.
+            if let Err(e) = self.check_job_status() {
+                error!(
+                    "Failed to record stopped job completions workflow_id={}: {}",
+                    self.workflow_id, e
+                );
+            }
+            if !self.wait_for_stopping_jobs() {
+                break;
             }
         }
+    }
 
-        // Wait for all jobs to complete and collect results.
-        // Jobs that responded to SIGTERM keep their own exit code (the user may
-        // want to trigger off it). Jobs that were SIGKILLed get timeout_exit_code.
-        let timeout_exit_code = self.execution_config.timeout_exit_code();
-        let mut results = Vec::new();
-        for (job_id, async_job) in self.running_jobs.iter_mut() {
-            // Jobs that already exited during check_status() above are already
-            // complete — get_result() works on them without wait_for_completion().
-            if !async_job.is_complete {
-                match async_job.wait_for_completion() {
-                    Ok(exit_code) => {
-                        debug!(
-                            "Job terminated workflow_id={} job_id={} exit_code={}",
-                            self.workflow_id, job_id, exit_code
-                        );
-                    }
-                    Err(e) => {
-                        error!(
-                            "Job wait failed workflow_id={} job_id={} error={}",
-                            self.workflow_id, job_id, e
-                        );
-                        continue;
-                    }
-                }
-            }
+    /// Time until a job that is being stopped needs its next check, see
+    /// [`AsyncCliCommand::next_stop_check`].
+    fn next_stop_check(&self) -> Option<Duration> {
+        self.running_jobs
+            .values()
+            .filter_map(AsyncCliCommand::next_stop_check)
+            .min()
+    }
 
-            let attempt_id = async_job.job.attempt_id.unwrap_or(1);
-            let mut result = async_job.get_result(
-                self.run_id,
-                attempt_id,
-                self.compute_node_id,
-                self.resource_monitor.as_ref(),
+    /// Wait until a job that is being stopped needs its next check. Returns false when
+    /// there is no job left to wait for: all are gone, or the processes of the rest
+    /// survived SIGKILL for [`STOP_EXIT_WAIT`].
+    fn wait_for_stopping_jobs(&self) -> bool {
+        let running: Vec<&AsyncCliCommand> = self
+            .running_jobs
+            .values()
+            .filter(|async_job| async_job.is_running)
+            .collect();
+        if running.is_empty() {
+            return false;
+        }
+        if running.iter().all(|async_job| {
+            async_job
+                .killed_for()
+                .is_some_and(|killed_for| killed_for >= STOP_EXIT_WAIT)
+        }) {
+            warn!(
+                "Giving up on {} job(s) whose processes are still running {}s after SIGKILL \
+                 workflow_id={}",
+                running.len(),
+                STOP_EXIT_WAIT.as_secs(),
+                self.workflow_id
             );
-            if force_killed.contains(job_id) {
-                result.return_code = timeout_exit_code as i64;
-            }
-            // Jobs that exited cleanly (rc=0) handled termination gracefully - mark as Completed.
-            // Jobs that crashed or were force-killed get Terminated status.
-            result.status = if result.return_code == 0 {
-                JobStatus::Completed
-            } else {
-                JobStatus::Terminated
-            };
-            results.push((*job_id, result));
+            return false;
         }
-
-        // Final pass: handle completions (notify server)
-        if let Err(e) = self.handle_completions_batch(results) {
-            error!(
-                "Failed to record terminated job completions workflow_id={}: {}",
-                self.workflow_id, e
-            );
-        }
+        let wait = self
+            .next_stop_check()
+            .map_or(STOP_EXIT_POLL, |next| next.min(STOP_EXIT_POLL));
+        self.wakeup.wait_with_timeout(wait);
+        true
     }
 
     /// Check the status of running jobs and remove completed ones.
@@ -2335,19 +2334,22 @@ impl JobRunner {
     /// immediately rather than sleeping.
     fn check_job_status(&mut self) -> Result<usize, Box<dyn std::error::Error>> {
         let mut job_results = Vec::new();
+        // Listed only if a job needs it: one whose shell exited while its tree is alive.
+        let mut processes = ProcessTable::default();
 
         // First pass: check status and collect completed jobs
         for (job_id, async_job) in self.running_jobs.iter_mut() {
-            match async_job.check_status() {
+            match async_job.check_status_with(&mut processes) {
                 Ok(()) => {
                     if async_job.is_complete {
                         let attempt_id = async_job.job.attempt_id.unwrap_or(1);
-                        let result = async_job.get_result(
+                        let mut result = async_job.get_result(
                             self.run_id,
                             attempt_id,
                             self.compute_node_id,
                             self.resource_monitor.as_ref(),
                         );
+                        apply_stop_result(&self.execution_config, async_job, &mut result);
 
                         // Extract output_file_ids for validation
                         let output_file_ids = async_job.job.output_file_ids.clone();
@@ -2407,23 +2409,18 @@ impl JobRunner {
     /// an OOM violation is sent. This method:
     ///
     /// 1. Polls for OOM violations from the resource monitor
-    /// 2. Immediately SIGKILLs the violating job (no grace period for OOM)
-    /// 3. Waits for the job to exit and collects its result
-    /// 4. Reports the job as failed with the configured `oom_exit_code`
-    fn handle_oom_violations(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+    /// 2. Immediately SIGKILLs the process tree of the violating job (no grace period for OOM)
+    ///
+    /// `check_job_status()` reports the job as failed with the configured `oom_exit_code`
+    /// once its process tree is gone.
+    fn handle_oom_violations(&mut self) {
         let violations = match &self.resource_monitor {
             Some(monitor) => monitor.recv_oom_violations(),
-            None => return Ok(()),
+            None => return,
         };
 
-        if violations.is_empty() {
-            return Ok(());
-        }
-
-        let oom_exit_code = self.execution_config.oom_exit_code();
-
-        // First pass: log and send SIGKILL to all OOM jobs
-        let mut killed_job_ids = Vec::new();
+        let (signal, grace) = self.stop_signal_and_grace(StopReason::Oom);
+        let mut processes = ProcessTable::default();
         for violation in &violations {
             warn!(
                 "OOM violation detected: workflow_id={} job_id={} pid={} memory={:.2}GB limit={:.2}GB",
@@ -2447,52 +2444,9 @@ impl JobRunner {
                     "Killing OOM job workflow_id={} job_id={}",
                     self.workflow_id, violation.job_id
                 );
-                if let Err(e) = async_job.send_sigkill() {
-                    error!(
-                        "Failed to SIGKILL OOM job workflow_id={} job_id={} error={}",
-                        self.workflow_id, violation.job_id, e
-                    );
-                } else {
-                    killed_job_ids.push(violation.job_id);
-                }
+                async_job.request_stop_with(StopReason::Oom, &signal, grace, &mut processes);
             }
         }
-
-        // Second pass: wait for completion and handle results
-        let mut results = Vec::new();
-        for job_id in &killed_job_ids {
-            if let Some(async_job) = self.running_jobs.get_mut(job_id) {
-                match async_job.wait_for_completion() {
-                    Ok(_) => {
-                        debug!(
-                            "OOM job exited workflow_id={} job_id={}",
-                            self.workflow_id, job_id
-                        );
-                    }
-                    Err(e) => {
-                        error!(
-                            "OOM job wait failed workflow_id={} job_id={} error={}",
-                            self.workflow_id, job_id, e
-                        );
-                    }
-                }
-
-                let attempt_id = async_job.job.attempt_id.unwrap_or(1);
-                let mut result = async_job.get_result(
-                    self.run_id,
-                    attempt_id,
-                    self.compute_node_id,
-                    self.resource_monitor.as_ref(),
-                );
-                result.return_code = oom_exit_code as i64;
-                result.status = JobStatus::Failed;
-                results.push((*job_id, result));
-            }
-        }
-
-        // Third pass: handle completions (notify server)
-        self.handle_completions_batch(results)?;
-        Ok(())
     }
 
     /// Validate that all expected output files exist and return their mtimes. The mtimes
@@ -3529,6 +3483,11 @@ impl JobRunner {
                 }
             }
             let mut async_job = AsyncCliCommand::new(job);
+            // What the job leaves behind when it exits is stopped like the job itself.
+            async_job.set_termination(
+                self.execution_config.termination_signal(),
+                Duration::from_secs(self.execution_config.sigterm_lead_seconds().max(0) as u64),
+            );
             let effective_job_env = async_job.job.env.clone();
 
             let job_rr = match self.get_resource_requirements_cached(&mut rr_cache, rr_id) {
@@ -4083,6 +4042,41 @@ impl ComputeNodeRules {
     }
 }
 
+/// Set the return code and status of a job that the runner stopped.
+///
+/// - A job over its memory limit gets `oom_exit_code` and is failed.
+/// - A job that did not exit on the termination signal at the end time or at shutdown, and
+///   was sent SIGKILL, gets `timeout_exit_code`.
+/// - Any other job keeps its own exit code (the user may want to trigger off it).
+///
+/// Jobs that exited cleanly (rc=0) handled termination gracefully and are completed. Jobs
+/// that crashed or were force-killed are terminated.
+fn apply_stop_result(
+    execution_config: &ExecutionConfig,
+    async_job: &AsyncCliCommand,
+    result: &mut ResultModel,
+) {
+    let Some(reason) = async_job.stop_reason() else {
+        return;
+    };
+    match reason {
+        StopReason::Oom => {
+            result.return_code = execution_config.oom_exit_code() as i64;
+            result.status = JobStatus::Failed;
+            return;
+        }
+        StopReason::Timeout | StopReason::Shutdown if async_job.was_force_killed() => {
+            result.return_code = execution_config.timeout_exit_code() as i64;
+        }
+        StopReason::Timeout | StopReason::Shutdown | StopReason::Cancel => {}
+    }
+    result.status = if result.return_code == 0 {
+        JobStatus::Completed
+    } else {
+        JobStatus::Terminated
+    };
+}
+
 /// Delete stdio files for a completed job given optional stdout and stderr paths.
 ///
 /// Silently ignores files that don't exist (e.g., when using `NoStdout` or `NoStderr` modes).
@@ -4194,6 +4188,7 @@ mod tests {
     use crate::client::apis::configuration::Configuration;
     use crate::models::{JobStatus, ResultModel, SlurmStatsModel};
     use serial_test::serial;
+    use std::thread;
 
     // Adaptive-backoff helper tests. These exercise the pure function used by
     // the main loop without standing up a full JobRunner.
