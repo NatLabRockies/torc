@@ -1449,10 +1449,10 @@ fn test_claim_with_start_stale_and_revert(start_server: &ServerProcess) {
     .jobs
     .unwrap();
     assert_eq!(reclaimed[0].id, Some(job_id));
-    apis::jobs_api::manage_status_change(config, job_id, models::JobStatus::Disabled, run_id)
+    apis::jobs_api::manage_status_change(config, job_id, models::JobStatus::Running, run_id)
         .unwrap();
     let stored = apis::jobs_api::get_job(config, job_id).unwrap();
-    assert_eq!(stored.status, Some(models::JobStatus::Disabled));
+    assert_eq!(stored.status, Some(models::JobStatus::Running));
     assert!(stored.start_time.is_some());
     assert_eq!(stored.compute_node_id, Some(compute_node_id));
 }

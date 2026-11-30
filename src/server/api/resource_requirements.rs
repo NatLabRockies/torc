@@ -17,6 +17,7 @@ use crate::memory_utils::memory_string_to_bytes;
 use crate::models;
 use crate::time_utils::duration_string_to_seconds;
 
+use super::workflow_actions::prune_deleted_gates;
 use super::{ApiContext, SqlQueryBuilder, database_error_with_msg, resource_not_found_response};
 
 /// Trait defining resource requirements-related API operations
@@ -228,11 +229,25 @@ where
             context.get().0.clone()
         );
 
+        // The delete cascades to jobs, which may gate workflow actions.
+        let mut tx = self
+            .context
+            .pool
+            .begin()
+            .await
+            .map_err(|e| database_error_with_msg(e, "Failed to begin transaction"))?;
+        prune_deleted_gates(
+            &mut tx,
+            "SELECT j.id FROM job j JOIN resource_requirements r \
+             ON r.id = j.resource_requirements_id WHERE r.workflow_id = ?1",
+            workflow_id,
+        )
+        .await?;
         let result = match sqlx::query!(
             "DELETE FROM resource_requirements WHERE workflow_id = $1",
             workflow_id
         )
-        .execute(self.context.pool.as_ref())
+        .execute(&mut *tx)
         .await
         {
             Ok(result) => result,
@@ -243,6 +258,10 @@ where
                 ));
             }
         };
+
+        tx.commit()
+            .await
+            .map_err(|e| database_error_with_msg(e, "Failed to commit transaction"))?;
 
         let deleted_count = result.rows_affected() as i64;
 
@@ -714,8 +733,21 @@ where
             }
         };
 
+        // The delete cascades to jobs, which may gate workflow actions.
+        let mut tx = self
+            .context
+            .pool
+            .begin()
+            .await
+            .map_err(|e| database_error_with_msg(e, "Failed to begin transaction"))?;
+        prune_deleted_gates(
+            &mut tx,
+            "SELECT id FROM job WHERE resource_requirements_id = ?1",
+            id,
+        )
+        .await?;
         match sqlx::query!(r#"DELETE FROM resource_requirements WHERE id = $1"#, id)
-            .execute(self.context.pool.as_ref())
+            .execute(&mut *tx)
             .await
         {
             Ok(res) => {
@@ -727,6 +759,9 @@ where
                 } else if res.rows_affected() == 0 {
                     Err(ApiError("Database error: No rows affected".to_string()))
                 } else {
+                    tx.commit()
+                        .await
+                        .map_err(|e| database_error_with_msg(e, "Failed to commit transaction"))?;
                     info!("Deleted resource requirements with id: {}", id);
                     Ok(DeleteResourceRequirementsResponse::SuccessfulResponse(
                         resource_requirements,

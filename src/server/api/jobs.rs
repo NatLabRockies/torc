@@ -2310,15 +2310,25 @@ where
             context.get().0.clone()
         );
 
-        let result = match sqlx::query!("DELETE FROM job WHERE workflow_id = $1", workflow_id)
-            .execute(self.context.pool.as_ref())
+        let mut tx = self
+            .context
+            .pool
+            .begin()
             .await
-        {
-            Ok(result) => result,
-            Err(e) => {
-                return Err(database_error_with_msg(e, "Failed to delete jobs"));
-            }
-        };
+            .map_err(|e| database_error_with_msg(e, "Failed to begin transaction"))?;
+        crate::server::api::workflow_actions::prune_deleted_gates(
+            &mut tx,
+            "SELECT id FROM job WHERE workflow_id = ?1",
+            workflow_id,
+        )
+        .await?;
+        let result = sqlx::query!("DELETE FROM job WHERE workflow_id = $1", workflow_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| database_error_with_msg(e, "Failed to delete jobs"))?;
+        tx.commit()
+            .await
+            .map_err(|e| database_error_with_msg(e, "Failed to commit transaction"))?;
 
         let deleted_count = result.rows_affected() as i64;
 
@@ -2822,15 +2832,14 @@ where
             ));
         }
 
-        // Restriction 2: Updating job status is not allowed, except to Disabled
+        // Restriction 2: Updating job status is not allowed
         if let Some(new_status) = &body.status
             && let Some(ref existing_status) = existing_job.status
             && *new_status != *existing_status
-            && *new_status != models::JobStatus::Disabled
         {
             return Ok(UpdateJobResponse::UnprocessableContentErrorResponse(
                 message_error_response(
-                    "Cannot update job status - this field is immutable after job creation (except to Disabled)",
+                    "Cannot update job status - this field is immutable after job creation",
                 ),
             ));
         }
@@ -3434,10 +3443,22 @@ where
             }
         };
 
-        match sqlx::query!(r#"DELETE FROM job WHERE id = $1"#, id)
-            .execute(self.context.pool.as_ref())
+        let mut tx = self
+            .context
+            .pool
+            .begin()
             .await
-        {
+            .map_err(|e| database_error_with_msg(e, "Failed to begin transaction"))?;
+        crate::server::api::workflow_actions::prune_deleted_gates(&mut tx, "SELECT ?1", id).await?;
+        let result = sqlx::query!(r#"DELETE FROM job WHERE id = $1"#, id)
+            .execute(&mut *tx)
+            .await;
+        if result.as_ref().is_ok_and(|r| r.rows_affected() == 1) {
+            tx.commit()
+                .await
+                .map_err(|e| database_error_with_msg(e, "Failed to commit transaction"))?;
+        }
+        match result {
             Ok(res) => {
                 if res.rows_affected() > 1 {
                     return Err(database_error_with_msg(

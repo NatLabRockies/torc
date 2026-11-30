@@ -965,71 +965,28 @@ fn test_workflows_is_uninitialized(start_server: &ServerProcess) {
     );
 }
 
+/// The deprecated `disabled` status cannot be set through either status-writing endpoint.
 #[rstest]
-fn test_workflows_is_uninitialized_with_disabled_jobs(start_server: &ServerProcess) {
+fn test_disabled_job_status_is_rejected(start_server: &ServerProcess) {
     let config = &start_server.config;
-
-    // Create test workflow
-    let workflow = create_test_workflow(config, "disabled_jobs_workflow");
+    let workflow = create_test_workflow(config, "disabled_status_rejected");
     let workflow_id = workflow.id.unwrap();
+    let job = apis::jobs_api::create_job(
+        config,
+        torc::models::JobModel::new(workflow_id, "job".to_string(), "echo hi".to_string()),
+    )
+    .expect("Failed to create job");
+    let job_id = job.id.unwrap();
 
-    // Create jobs in the workflow
-    let job1 = torc::models::JobModel::new(
-        workflow_id,
-        "uninitialized_job".to_string(),
-        "echo 'uninitialized'".to_string(),
-    );
-    let mut job2 = torc::models::JobModel::new(
-        workflow_id,
-        "disabled_job".to_string(),
-        "echo 'disabled'".to_string(),
-    );
-
-    // Set job2 to Disabled status
-    job2.status = Some(torc::models::JobStatus::Disabled);
-
-    let _created_job1 = apis::jobs_api::create_job(config, job1).expect("Failed to create job1");
-    let created_job2 = apis::jobs_api::create_job(config, job2).expect("Failed to create job2");
-    let job2_id = created_job2.id.unwrap();
-
-    // Update job2 to be Disabled
-    let mut update_job2 = created_job2.clone();
-    update_job2.status = Some(torc::models::JobStatus::Disabled);
-    let _updated_job2 = apis::jobs_api::update_job(config, job2_id, update_job2)
-        .expect("Failed to update job2 to Disabled");
-
-    // Check that workflow is uninitialized (one job is Uninitialized, one is Disabled)
-    let uninitialized_response =
-        apis::workflows_api::is_workflow_uninitialized(config, workflow_id)
-            .expect("Failed to check if workflow is uninitialized");
-
-    let is_uninitialized = uninitialized_response
-        .get("is_uninitialized")
-        .and_then(|v| v.as_bool())
-        .expect("Response should contain is_uninitialized field");
-
+    let mut update = job.clone();
+    update.status = Some(torc::models::JobStatus::Disabled);
+    assert!(apis::jobs_api::update_job(config, job_id, update).is_err());
     assert!(
-        is_uninitialized,
-        "Workflow should be uninitialized when all jobs are either Uninitialized or Disabled"
+        apis::jobs_api::manage_status_change(config, job_id, torc::models::JobStatus::Disabled, 1)
+            .is_err()
     );
-
-    // Initialize jobs (only the uninitialized one will change to Ready)
-    let _result = apis::workflows_api::initialize_jobs(config, workflow_id, None, None, None)
-        .expect("Failed to initialize jobs");
-
-    // Check that workflow is no longer uninitialized (job1 is now Ready, job2 is still Disabled)
-    let initialized_response = apis::workflows_api::is_workflow_uninitialized(config, workflow_id)
-        .expect("Failed to check if workflow is uninitialized after initialization");
-
-    let is_still_uninitialized = initialized_response
-        .get("is_uninitialized")
-        .and_then(|v| v.as_bool())
-        .expect("Response should contain is_uninitialized field");
-
-    assert!(
-        !is_still_uninitialized,
-        "Workflow should not be uninitialized when at least one job is in a non-uninitialized/non-disabled status"
-    );
+    let stored = apis::jobs_api::get_job(config, job_id).unwrap();
+    assert_eq!(stored.status, Some(torc::models::JobStatus::Uninitialized));
 }
 
 #[rstest]

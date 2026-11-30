@@ -1483,6 +1483,14 @@ where
             );
         }
 
+        if status == models::JobStatus::Disabled {
+            return Ok(
+                ManageStatusChangeResponse::UnprocessableContentErrorResponse(
+                    message_error_response("Job status 'disabled' is deprecated and cannot be set"),
+                ),
+            );
+        }
+
         // Completion statuses go through complete_job, which records the result. The one
         // exception is resolving a PendingFailed job to Failed (its result already exists),
         // when AI classification decides the failure is permanent.
@@ -1505,8 +1513,9 @@ where
             }
             job.status = Some(status);
             self.manage_job_status_change(&job, run_id).await?;
-            // The original complete_job already counted this job for on_jobs_complete, so
-            // only broadcast the new status and check whether the workflow is now complete.
+            // The status change above updates the job's on_jobs_complete gate counts (SQL
+            // trigger on job.status: pending_failed is unsatisfied, failed is satisfied), so only
+            // broadcast the new status and check whether the workflow is now complete.
             self.event_broadcaster.broadcast(BroadcastEvent {
                 workflow_id: job.workflow_id,
                 timestamp: chrono::Utc::now().timestamp_millis(),
@@ -2379,7 +2388,6 @@ where
         }
         self.signal_job_completion();
 
-        let mut completed_job_ids = Vec::with_capacity(completions.len());
         for completion in completions {
             let event_type = format!("job_{}", completion.status.to_string().to_lowercase());
             let severity = match completion.status {
@@ -2409,23 +2417,6 @@ where
             debug!(
                 "complete_job: successfully completed job_id={} with status={}, result_id={}",
                 completion.job_id, completion.status, completion.result_id
-            );
-            completed_job_ids.push(completion.job_id);
-        }
-
-        if let Err(e) = self
-            .workflow_actions_api
-            .check_and_trigger_actions(
-                workflow_id,
-                "on_jobs_complete",
-                Some(completed_job_ids.clone()),
-                None,
-            )
-            .await
-        {
-            error!(
-                "Failed to check_and_trigger_actions for on_jobs_complete: {}",
-                e
             );
         }
 
@@ -3168,12 +3159,12 @@ impl<C> Server<C> {
                     );
                     if let Err(e) = self
                         .workflow_actions_api
-                        .check_and_trigger_actions(workflow_id, "on_workflow_complete", None, None)
+                        .arm_event_actions(workflow_id, "on_workflow_complete")
                         .await
                     {
                         error!(
-                            "Failed to check_and_trigger_actions for on_workflow_complete: {}",
-                            e
+                            "Failed to arm on_workflow_complete actions workflow_id={}: {}",
+                            workflow_id, e
                         );
                     }
                 }

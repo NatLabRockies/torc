@@ -168,7 +168,7 @@ sequenceDiagram
 | 6      | failed             | Failed (terminal)              |
 | 7      | canceled           | Canceled by user               |
 | 8      | terminated         | Killed by signal               |
-| 9      | disabled           | Skipped                        |
+| 9      | disabled           | Deprecated; never set          |
 | **10** | **pending_failed** | **Awaiting AI classification** |
 
 ### Status Transitions
@@ -209,7 +209,6 @@ fn is_workflow_complete(workflow_id: i64) -> bool {
         JobStatus::Failed,
         JobStatus::Canceled,
         JobStatus::Terminated,
-        JobStatus::Disabled,
     ];
 
     // pending_failed is NOT in this list
