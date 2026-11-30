@@ -147,7 +147,19 @@ pub async fn view(st: &Arc<AppState>, cx: &Ctx) -> Markup {
                                 }
                             }
                             dt { "Server URL" }
-                            dd.mono { (s("api_url").unwrap_or("")) }
+                            dd {
+                                span.mono { (s("api_url").unwrap_or("")) }
+                                div.faint {
+                                    "Set when the dashboard starts. To use another server, restart torc-dash with --api-url, or in Torc Desktop choose Disconnect and change the connection."
+                                }
+                            }
+                            @if let Some(agent) = &st.agent {
+                                dt { "Torc commands" }
+                                dd {
+                                    span.mono { (agent.url) }
+                                    div.faint { "Run by the torc-dash at this address (--agent-url)." }
+                                }
+                            }
                             dt { "User" }
                             dd { (crate::username()) }
                         }
