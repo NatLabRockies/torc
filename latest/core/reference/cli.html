@@ -1093,14 +1093,17 @@ file/user_data IDs) - slower but more complete</li>
 <li><code>-c</code>, <code>--command &lt;COMMAND&gt;</code> — Command to execute</li>
 </ul>
 <h2 id="torc-jobs-delete"><a class="header" href="#torc-jobs-delete"><code>torc jobs delete</code></a></h2>
-<p>Delete one or more jobs</p>
+<p>Delete one or more uninitialized jobs that no other job depends on</p>
+<p>A job can be deleted only while it is uninitialized, and only if no other job depends on it
+(explicitly, or by reading a file or user_data it produces). Reset an initialized job with
+<code>torc jobs reset-status</code> first, and delete dependent jobs before the jobs they depend on.</p>
 <p><strong>Usage:</strong> <code>torc jobs delete [IDS]...</code></p>
 <h6 id="arguments-36"><a class="header" href="#arguments-36"><strong>Arguments:</strong></a></h6>
 <ul>
 <li><code>&lt;IDS&gt;</code> — IDs of the jobs to remove</li>
 </ul>
 <h2 id="torc-jobs-delete-all"><a class="header" href="#torc-jobs-delete-all"><code>torc jobs delete-all</code></a></h2>
-<p>Delete all jobs for a workflow</p>
+<p>Delete all jobs for a workflow (all must be uninitialized)</p>
 <p><strong>Usage:</strong> <code>torc jobs delete-all [WORKFLOW_ID]</code></p>
 <h6 id="arguments-37"><a class="header" href="#arguments-37"><strong>Arguments:</strong></a></h6>
 <ul>
