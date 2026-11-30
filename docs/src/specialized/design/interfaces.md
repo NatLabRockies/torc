@@ -37,7 +37,6 @@ graph TD
         DASH_FE["Dashboard Frontend<br/>(JavaScript)"]
         MCP["MCP Server<br/>(torc-mcp-server)"]
         PY["Python Client"]
-        JL["Julia Client"]
     end
 
     subgraph lib["Rust Client Library"]
@@ -58,7 +57,6 @@ graph TD
     MCP --> API
     DASH_FE --> HTTP
     PY --> HTTP
-    JL --> HTTP
     API --> HTTP
     HTTP --> DB
 
@@ -68,7 +66,6 @@ graph TD
     style DASH_FE fill:#17a2b8,color:#fff
     style MCP fill:#6f42c1,color:#fff
     style PY fill:#ffc107,color:#000
-    style JL fill:#ffc107,color:#000
     style API fill:#4a9eff,color:#fff
     style CMD fill:#4a9eff,color:#fff
     style HTTP fill:#28a745,color:#fff
@@ -82,8 +79,8 @@ graph TD
 - **Shared Rust client library**: The TUI, Dashboard backend, and MCP server all use the generated
   Rust API client (`src/client/apis/`) as the CLI does. This client library makes HTTP requests to
   the torc-server.
-- **Direct HTTP access**: The TUI, Dashboard JavaScript frontend, Python client, and Julia client
-  also communicate directly with the HTTP API for certain operations.
+- **Direct HTTP access**: The TUI, Dashboard JavaScript frontend, and Python client also communicate
+  directly with the HTTP API for certain operations.
 
 ## Interface Implementations
 
@@ -255,11 +252,11 @@ pub fn list_workflows(config: &Configuration) -> Result<CallToolResult, McpError
 }
 ```
 
-### Python/Julia API Clients
+### Python API Client
 
-**Location**: Generated in `python_client/` and `julia_client/`
+**Location**: Generated in `python_client/`
 
-**Design Pattern**: OpenAPI-generated clients with language-idiomatic wrappers
+**Design Pattern**: OpenAPI-generated client with language-idiomatic wrappers
 
 **Key Design Decisions**:
 
@@ -281,8 +278,8 @@ bash sync_openapi.sh check
 bash sync_openapi.sh clients --use-rust-spec
 ```
 
-This workflow regenerates the Rust, Python, and Julia clients from `api/openapi.codegen.yaml`. Run
-`emit` first to refresh that file from the Rust-owned scaffold, and `check` to verify the checked-in
+This workflow regenerates the Rust and Python clients from `api/openapi.codegen.yaml`. Run `emit`
+first to refresh that file from the Rust-owned scaffold, and `check` to verify the checked-in
 artifacts still match. When the emitted spec should replace the checked-in artifact, run:
 
 ```bash
@@ -315,7 +312,7 @@ bash sync_openapi.sh all --promote
 
 - HTTP/JSON is more debuggable and accessible
 - Browser-based dashboard would need a proxy anyway
-- Python/Julia clients benefit from REST's simplicity
+- Python client benefits from REST's simplicity
 
 ## Implementation Guidelines
 

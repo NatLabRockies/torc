@@ -13,7 +13,7 @@ Torc uses a Rust-owned OpenAPI workflow:
 - The Rust client used by the CLI/TUI/dashboard is generated into `src/client/apis/` using
   checked-in OpenAPI Generator template overrides so it matches Torc's canonical model layer and
   client conventions.
-- The Python and Julia clients are generated from the checked-in OpenAPI artifact.
+- The Python client is generated from the checked-in OpenAPI artifact.
 
 ## Source Of Truth
 
@@ -113,14 +113,14 @@ The generated Rust client is tag-grouped. Current generated modules include doma
 
 The rest of the Rust codebase now calls those grouped generated modules directly.
 
-## Python And Julia Client Creation
+## Python Client Creation
 
-The Python and Julia clients are generated from `api/openapi.yaml`.
+The Python client is generated from `api/openapi.yaml`.
 
 Relevant files:
 
 - `api/regenerate_clients.sh`
-  - Regenerates the Rust, Python, and Julia clients from the selected spec.
+  - Regenerates the Rust and Python clients from the selected spec.
 - `api/sync_openapi.sh`
   - Main developer entrypoint for emitting, checking, promoting, and regenerating clients.
 
@@ -128,9 +128,6 @@ Generated output locations:
 
 - Python:
   - `python_client/src/torc/openapi_client/`
-- Julia:
-  - `julia_client/Torc/src/api/`
-  - `julia_client/julia_client/docs/`
 
 There is also a hand-written Python compatibility/helper layer in:
 
@@ -159,14 +156,14 @@ Promote the Rust-emitted spec into `api/openapi.yaml`:
 bash api/sync_openapi.sh promote
 ```
 
-Regenerate Rust, Python, and Julia clients:
+Regenerate Rust and Python clients:
 
 ```bash
 bash api/sync_openapi.sh clients
 ```
 
 This regenerates the Rust client from the selected spec using the checked-in template overrides,
-then regenerates the Python and Julia clients from the same spec.
+then regenerates the Python client from the same spec.
 
 To iterate on clients against the Rust-emitted contract before promotion:
 

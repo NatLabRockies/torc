@@ -66,8 +66,7 @@ We evaluated [Nextflow](https://www.nextflow.io/), [Snakemake](https://snakemake
 - **Live observability.** Interactive TUI, web dashboard, and resource plots — not just log files.
 - **Traceability.** Every workflow and result is durably stored and queryable by user, project, and
   custom metadata long after the run finishes.
-- **OpenAPI-first.** Generated Python and Julia clients ship in-tree; write your own in any
-  language.
+- **OpenAPI-first.** A generated Python client ships in-tree; write your own in any language.
 - **AI-native.** Build, debug, and manage workflows through Claude Code, GitHub Copilot, or the
   bundled MCP server.
 

@@ -15,7 +15,6 @@ API_VERSION="$(
 )"
 
 TMP_PYTHON_CLIENT="${TMP_PYTHON_CLIENT:-${SCRIPT_DIR}/python_client}"
-TMP_JULIA_CLIENT="${TMP_JULIA_CLIENT:-${SCRIPT_DIR}/julia_client}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -59,8 +58,8 @@ docker_run() {
   esac
 }
 
-rm -rf "${TMP_PYTHON_CLIENT}" "${TMP_JULIA_CLIENT}"
-mkdir -p "${TMP_PYTHON_CLIENT}" "${TMP_JULIA_CLIENT}"
+rm -rf "${TMP_PYTHON_CLIENT}"
+mkdir -p "${TMP_PYTHON_CLIENT}"
 
 bash "${SCRIPT_DIR}/regenerate_rust_client.sh" --spec "${SPEC_PATH}"
 
@@ -73,23 +72,6 @@ docker_run run \
   --openapi-normalizer=SIMPLIFY_ONEOF_ANYOF=true \
   --additional-properties=packageVersion="${API_VERSION}"
 
-docker_run run \
-  -v "${SCRIPT_DIR}":/data \
-  -v "${SPEC_DIR}":/spec \
-  -v "${TMP_JULIA_CLIENT}":/julia_client \
-  "docker.io/openapitools/openapi-generator-cli:${OPENAPI_CLI_VERSION}@${OPENAPI_CLI_DIGEST}" \
-  generate -g julia-client --input-spec="/spec/${SPEC_FILE}" -o /julia_client \
-  --openapi-normalizer=SIMPLIFY_ONEOF_ANYOF=true \
-  --additional-properties=packageVersion="${API_VERSION}"
-
 rm -rf "${REPO_ROOT}/python_client/src/torc/openapi_client"/*
-rm -rf "${REPO_ROOT}/julia_client/Torc/src/api"/*
-rm -rf "${REPO_ROOT}/julia_client/julia_client/docs"/*
-rm -f "${REPO_ROOT}/julia_client/julia_client/README.md"
-
 cp -r "${TMP_PYTHON_CLIENT}/torc/openapi_client/"* "${REPO_ROOT}/python_client/src/torc/openapi_client/"
-cp -r "${TMP_JULIA_CLIENT}/src/"* "${REPO_ROOT}/julia_client/Torc/src/api/"
-cp -r "${TMP_JULIA_CLIENT}/docs/"* "${REPO_ROOT}/julia_client/julia_client/docs/"
-cp "${TMP_JULIA_CLIENT}/README.md" "${REPO_ROOT}/julia_client/julia_client/"
-
-rm -rf "${TMP_PYTHON_CLIENT}" "${TMP_JULIA_CLIENT}"
+rm -rf "${TMP_PYTHON_CLIENT}"

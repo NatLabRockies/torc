@@ -46,16 +46,3 @@ The Python client (`torc` package) provides programmatic workflow management for
 
 See [Creating Workflows](../../core/workflows/creating-workflows.md#using-the-python-api) for usage
 examples.
-
-## Julia Client
-
-The Julia client (`Torc.jl` package) provides programmatic workflow management for Julia users:
-
-- OpenAPI-generated client for full API access
-- `make_api()` helper for easy server connection
-- `send_api_command()` wrapper with error handling
-- `add_jobs()` for batch job creation
-- `map_function_to_jobs()` for mapping Julia functions across parameters
-
-See [Creating Workflows](../../core/workflows/creating-workflows.md#using-the-julia-api) for usage
-examples.

@@ -174,7 +174,7 @@ jobs:
           CARGO_INCREMENTAL: 0
           TORC_TEST_SSH_LOOPBACK: '1'
 
-      # Clean up intermediate build artifacts to free disk space for Julia
+      # Clean up intermediate build artifacts to free disk space
       # Keep only the binaries needed to run the server
       - name: Clean up build artifacts
         if: matrix.os == 'ubuntu-latest'
@@ -194,7 +194,7 @@ jobs:
           echo "Disk space after cleanup:"
           df -h .
 
-      # Python and Julia client tests (Unix only for now)
+      # Python client tests (Unix only for now)
       - name: Setup Python
         if: matrix.os == 'ubuntu-latest'
         uses: actions/setup-python@v7
@@ -206,19 +206,6 @@ jobs:
         run: |
           cd python_client
           pip install -e .[dev]
-
-      # Disable because no one is using Julia
-      #- name: Setup Julia
-      #  if: matrix.os == 'ubuntu-latest'
-      #  uses: julia-actions/setup-julia@v2
-      #  with:
-      #    version: '1.12'
-
-      #- name: Install Julia dependencies
-      #  if: matrix.os == 'ubuntu-latest'
-      #  run: |
-      #    julia --project=julia_client/Torc -e 'using Pkg; Pkg.instantiate(); using Torc'
-      #    julia --project=julia_client/Torc/test -e 'using Pkg; Pkg.develop(path="julia_client/Torc"); Pkg.instantiate()'
 
       - name: Start torc server
         if: matrix.os == 'ubuntu-latest'
@@ -250,14 +237,6 @@ jobs:
           pytest tests/ -v
         env:
           TORC_API_URL: http://localhost:8080/torc-service/v1
-
-      #- name: Run Julia client tests
-      #  if: matrix.os == 'ubuntu-latest'
-      #  run: |
-      #    julia --project=julia_client/Torc -e "import Pkg; Pkg.test()"
-      #  env:
-      #    TORC_API_URL: http://localhost:8080/torc-service/v1
-      #    PATH: ${{ github.workspace }}/target/debug:$PATH
 
       # - name: Install cargo-llvm-cov
       #   if: matrix.os == 'ubuntu-latest'

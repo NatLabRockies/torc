@@ -263,30 +263,6 @@ pip install torc-client
 
 The `pytorc` command will be available after installation.
 
-## Julia Client
-
-The Julia client provides programmatic workflow management for Julia users.
-
-### Prerequisites
-
-- Julia 1.10 or later
-
-### Installation
-
-Since the package is not yet registered in the Julia General registry, install it directly from
-GitHub:
-
-```julia
-using Pkg
-Pkg.add(url="https://github.com/NatLabRockies/torc.git", subdir="julia_client/Torc")
-```
-
-Then use it in your code:
-
-```julia
-using Torc
-```
-
 ## For Developers
 
 Install `cargo-nextest` before running the Rust test suite:
