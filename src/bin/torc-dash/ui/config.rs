@@ -147,9 +147,21 @@ pub async fn view(st: &Arc<AppState>, cx: &Ctx) -> Markup {
                                 }
                             }
                             dt { "Server URL" }
-                            dd.mono { (s("api_url").unwrap_or("")) }
+                            dd {
+                                span.mono { (s("api_url").unwrap_or("")) }
+                                div.faint {
+                                    "Set when the dashboard starts. To use another server, restart torc-dash with --api-url, or in Torc Desktop choose Disconnect and change the connection."
+                                }
+                            }
+                            @if let Some(agent) = &st.agent {
+                                dt { "Torc commands" }
+                                dd {
+                                    span.mono { (agent.url) }
+                                    div.faint { "Run by the torc-dash at this address (--agent-url)." }
+                                }
+                            }
                             dt { "User" }
-                            dd { (torc::get_username()) }
+                            dd { (crate::username()) }
                         }
                     }
                     div.test {
@@ -310,12 +322,16 @@ async fn start_server(State(st): State<Arc<AppState>>, Sig(sig): Sig<ConfigSig>)
         let _ = crate::server_stop_handler(State(st.clone())).await;
     }
     let db = f.db.trim();
-    let r: Result<Value, String> = kit::call(
-        &st,
-        crate::server_start_handler,
-        json!({"port": port, "database": (!db.is_empty()).then_some(db), "log_level": f.level}),
-    )
-    .await;
+    // The managed server belongs to this torc-dash: not a host route.
+    let req =
+        json!({"port": port, "database": (!db.is_empty()).then_some(db), "log_level": f.level});
+    let r: Result<Value, String> = match serde_json::from_value(req) {
+        Ok(req) => {
+            kit::json_of(crate::server_start_handler(State(st.clone()), axum::Json(req)).await)
+                .await
+        }
+        Err(e) => Err(e.to_string()),
+    };
     match r {
         Ok(v) if v["success"] == true => {
             // Give the server a moment to accept connections before the re-render pings it.

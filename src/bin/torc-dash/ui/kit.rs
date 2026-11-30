@@ -13,9 +13,8 @@ use std::{
 };
 
 use axum::{
-    Json,
     body::Body,
-    extract::{FromRequest, Request, State},
+    extract::{FromRequest, Request},
     http::{Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -222,7 +221,7 @@ impl G {
         if !group.is_empty() {
             q.push(("access_group", group.to_string()));
         } else if !self.all_users {
-            q.push(("user", torc::get_username()));
+            q.push(("user", crate::username()));
         }
         if !self.archived {
             q.push(("is_archived", "false".into()));
@@ -407,26 +406,74 @@ async fn fetch_all<T: DeserializeOwned>(
     }
 }
 
-/// Call one of torc-dash's JSON handlers in-process and parse its JSON reply, e.g.
-/// `call(&st, crate::cli_submit_handler, json!({"workflow_id": "3"}))`.
-pub async fn call<R, F, Fut, O>(st: &Arc<AppState>, handler: F, body: Value) -> Result<O, String>
-where
-    R: DeserializeOwned,
-    F: FnOnce(State<Arc<AppState>>, Json<R>) -> Fut,
-    Fut: std::future::Future,
-    Fut::Output: IntoResponse,
-    O: DeserializeOwned,
-{
-    let req: R = serde_json::from_value(body).map_err(|e| e.to_string())?;
-    json_of(handler(State(st.clone()), Json(req)).await).await
+// ============== Host routes ==============
+//
+// The host routes (`/api/cli/*`, downloads, chat) need the torc CLI, the job files, Slurm, or
+// the MCP server. With `--agent-url` they run on the torc-dash there (see `forward_to_agent`),
+// and otherwise in this process. The UI reaches them only through here, so it works the same
+// either way.
+
+/// Send a request to a host route and return its response (for the streaming routes; see
+/// [`host`] for JSON). `path` may include a query.
+pub async fn host_response(
+    st: &AppState,
+    method: Method,
+    path: &str,
+    body: Option<&Value>,
+) -> Response {
+    let mut req = Request::builder().method(method).uri(path);
+    let body = match body {
+        Some(b) => {
+            req = req.header(header::CONTENT_TYPE, "application/json");
+            Body::from(b.to_string())
+        }
+        None => Body::empty(),
+    };
+    let (Some(router), Ok(req)) = (st.host.get(), req.body(body)) else {
+        let message = format!("Bad host request: {path}");
+        return (StatusCode::INTERNAL_SERVER_ERROR, message).into_response();
+    };
+    match tower::ServiceExt::oneshot(router.clone(), req).await {
+        Ok(resp) => resp,
+        Err(never) => match never {},
+    }
 }
 
-/// Parse the JSON body of a handler's response.
+/// POST JSON to a host route and parse its JSON reply, e.g.
+/// `host(&st, "/api/cli/submit", json!({"workflow_id": "3"}))`.
+pub async fn host<O: DeserializeOwned>(
+    st: &AppState,
+    path: &str,
+    body: Value,
+) -> Result<O, String> {
+    json_of(host_response(st, Method::POST, path, Some(&body)).await).await
+}
+
+/// GET a host route and parse its JSON reply.
+pub async fn host_get<O: DeserializeOwned>(st: &AppState, path: &str) -> Result<O, String> {
+    json_of(host_response(st, Method::GET, path, None).await).await
+}
+
+/// Parse the JSON body of a handler's response. A reply that is not JSON (a rejected request,
+/// an unreachable agent) becomes the error.
 pub async fn json_of<O: DeserializeOwned>(resp: impl IntoResponse) -> Result<O, String> {
-    let bytes = axum::body::to_bytes(resp.into_response().into_body(), usize::MAX)
+    let resp = resp.into_response();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
         .map_err(|e| e.to_string())?;
-    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+    if status == StatusCode::BAD_GATEWAY {
+        let v: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        return Err(v["error"].as_str().unwrap_or("Bad gateway").to_string());
+    }
+    serde_json::from_slice(&bytes).map_err(|e| {
+        let text = String::from_utf8_lossy(&bytes);
+        match (status.is_success(), text.trim()) {
+            (true, _) => e.to_string(),
+            (false, "") => format!("HTTP {status}"),
+            (false, text) => text.to_string(),
+        }
+    })
 }
 
 /// This tab's namespace of the signals (e.g. `ns(sig, "wfs")`), or its default.
@@ -472,7 +519,7 @@ pub fn op_result(v: Value) -> Result<Value, String> {
 /// Run a whitelisted torc command (see `build_op`) and return its parsed JSON output.
 pub async fn op(st: &Arc<AppState>, name: &str, mut params: Value) -> Result<Value, String> {
     params["op"] = Value::String(name.into());
-    op_result(call(st, crate::cli_op_handler, params).await?)
+    op_result(host(st, "/api/cli/op", params).await?)
 }
 
 // ============== Formatting ==============

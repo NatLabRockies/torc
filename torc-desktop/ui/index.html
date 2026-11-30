@@ -170,6 +170,12 @@
       .indent {
         margin-left: 24px;
       }
+      summary {
+        cursor: pointer;
+      }
+      details[open] > summary {
+        margin-bottom: 6px;
+      }
       code {
         font-size: 0.85em;
       }
@@ -254,6 +260,19 @@
             <span class="optional">Where workflows run and write output, e.g.
               <code>/scratch/$USER</code>.</span>
           </label>
+          <fieldset>
+            <legend>Dashboard</legend>
+            <label class="check">
+              <input type="radio" name="split" value="false" /> Run the dashboard on the login node
+            </label>
+            <label class="check">
+              <input type="radio" name="split" value="true" /> Run the dashboard on this computer
+            </label>
+            <span data-split class="optional indent">Faster to use when this computer can reach
+              the torc-server directly. Torc commands, job files, and AI chat still run on the
+              login node. Needs a shared torc-server URL, and the same torc version here and
+              there.</span>
+          </fieldset>
         </div>
 
         <fieldset>
@@ -274,7 +293,21 @@
                   on the login node</span>.</span>
             </label>
             <span class="optional">If it requires a login, set <code>TORC_PASSWORD</code> in your
-              shell profile<span data-show="ssh"> on the login node</span>.</span>
+              shell profile<span data-show="ssh"> on the login node (and on this computer, when
+                the dashboard runs here)</span> (recommended), or enter it here.</span>
+            <details id="login" class="field">
+              <summary>Server login <span class="optional">(optional)</span></summary>
+              <label>
+                User name
+                <input name="username" autocomplete="off" placeholder="Your login name" />
+              </label>
+              <label>
+                Password
+                <input type="password" name="password" autocomplete="off" />
+              </label>
+              <span class="optional">Overrides <code>TORC_USERNAME</code> and
+                <code>TORC_PASSWORD</code> for this session. The password is never saved.</span>
+            </details>
           </div>
           <label class="check">
             <input type="radio" name="private" value="true" /> Start a private torc-server for me
@@ -341,7 +374,13 @@
       // The form's state. Text fields are read from the inputs; the server choice is kept per mode,
       // since a login node and this computer usually use different servers.
       let mode = "local";
-      const servers = { local: { private: false, url: "" }, ssh: { private: false, url: "" } };
+      // The password is not part of it: it lives only in its input and is never stored.
+      const servers = {
+        local: { private: false, url: "", username: "" },
+        ssh: { private: false, url: "", username: "" },
+      };
+      // With "ssh": run the dashboard here and use the login node only for torc commands.
+      let split = false;
       let profiles = load(PROFILES_KEY, []);
       let lost = location.hash === "#lost"; // set by the Rust side when the session dropped
       let busy = false;
@@ -359,8 +398,17 @@
             !s.version && s.serverUrl === "http://localhost:8080/torc-service/v1"
               ? ""
               : (s.serverUrl ?? ""),
+          username: s.serverUsername ?? "",
         };
-        servers.ssh = { private: s.remotePrivate === "true", url: s.remoteServerUrl ?? "" };
+        servers.ssh = {
+          private: s.remotePrivate === "true",
+          url: s.remoteServerUrl ?? "",
+          username: s.remoteServerUsername ?? "",
+        };
+        split = s.remoteSplit === "true";
+        // A password typed for another connection must not go to this one.
+        field("password").value = "";
+        $("#login").open = Boolean(servers[mode].username);
       }
 
       function snapshot() {
@@ -376,6 +424,9 @@
           localWorkdir: field("localWorkdir").value,
           remoteServerUrl: servers.ssh.url,
           remotePrivate: String(servers.ssh.private),
+          serverUsername: servers.local.username,
+          remoteServerUsername: servers.ssh.username,
+          remoteSplit: String(split),
         };
       }
 
@@ -384,6 +435,7 @@
         servers[mode] = {
           private: form.querySelector("input[name=private]:checked")?.value === "true",
           url: field("url").value,
+          username: field("username").value.trim(),
         };
       }
 
@@ -403,6 +455,15 @@
           r.checked = r.value === String(server.private);
         }
         field("url").value = server.url;
+        field("username").value = server.username;
+        // A private server runs on the login node, where this computer cannot reach it.
+        const canSplit = !servers.ssh.private;
+        for (const r of form.querySelectorAll("input[name=split]")) {
+          r.checked = r.value === String(split && canSplit);
+          r.disabled = r.value === "true" && !canSplit;
+        }
+        $("[data-split]").hidden = !(split && canSplit);
+        field("url").required = mode === "ssh" && split && canSplit;
         $("[data-shared]").hidden = server.private;
         $("[data-private]").hidden = !server.private;
         field("host").required = mode === "ssh";
@@ -455,6 +516,7 @@
         b.addEventListener("click", () => {
           saveServerFields();
           mode = b.dataset.mode;
+          field("password").value = "";
           render();
         });
       }
@@ -464,7 +526,15 @@
           render();
         });
       }
+      for (const r of form.querySelectorAll("input[name=split]")) {
+        r.addEventListener("change", () => {
+          split = r.value === "true";
+          render();
+        });
+      }
       field("host").addEventListener("input", render);
+      // Keep the state current, so a later render() does not put back the old values.
+      for (const k of ["url", "username"]) field(k).addEventListener("input", saveServerFields);
       $("#profile-name").addEventListener("input", render);
       $("#profiles").addEventListener("change", (e) => {
         const p = profiles.find((p) => p.name === e.target.value);
@@ -500,7 +570,10 @@
               workdir: mode === "local" ? s.localWorkdir : s.workdir,
               command: "torc-dash",
               standalone: server.private,
+              split: mode === "ssh" && split && !server.private,
               serverUrl: server.private ? "" : server.url,
+              username: server.private ? "" : server.username,
+              password: server.private ? "" : field("password").value,
             },
           });
         } catch (err) {

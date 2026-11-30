@@ -358,28 +358,28 @@ fn done(r: Result<String, String>, what: &str, ok: String) -> Ui {
 
 async fn submit(State(st): State<Arc<AppState>>, Path(id): Path<i64>) -> Ui {
     super::events::follow(id);
-    let r = kit::call(&st, crate::cli_submit_handler, wid(id))
+    let r = kit::host(&st, "/api/cli/submit", wid(id))
         .await
         .and_then(kit::cli_result);
     done(r, "Submit", format!("Workflow {id} submitted"))
 }
 
 async fn reset(State(st): State<Arc<AppState>>, Path(id): Path<i64>) -> Ui {
-    let r = kit::call(&st, crate::cli_reset_status_handler, wid(id))
+    let r = kit::host(&st, "/api/cli/reset-status", wid(id))
         .await
         .and_then(kit::cli_result);
     done(r, "Reset", format!("Workflow {id} status reset"))
 }
 
 async fn cancel(State(st): State<Arc<AppState>>, Path(id): Path<i64>) -> Ui {
-    let r = kit::call(&st, crate::cli_cancel_handler, wid(id))
+    let r = kit::host(&st, "/api/cli/cancel", wid(id))
         .await
         .and_then(kit::cli_result);
     done(r, "Cancel", format!("Workflow {id} canceled"))
 }
 
 async fn stop_run(State(st): State<Arc<AppState>>, Path(id): Path<i64>) -> Ui {
-    let r: Result<Value, String> = kit::call(&st, crate::cli_stop_run_handler, wid(id)).await;
+    let r: Result<Value, String> = kit::host(&st, "/api/cli/stop-run", wid(id)).await;
     match r {
         Ok(v) if v.get("stopped").and_then(Value::as_bool) == Some(true) => Ui::new()
             .ok(format!("Stopping the local run of workflow {id}"))
@@ -471,7 +471,7 @@ async fn delete(st: &Arc<AppState>, ids: &[i64], selected_wf: Option<i64>) -> Ui
     let results = futures::future::join_all(ids.iter().map(|id| async move {
         (
             *id,
-            kit::call(st, crate::cli_delete_handler, wid(*id))
+            kit::host(st, "/api/cli/delete", wid(*id))
                 .await
                 .and_then(kit::cli_result),
         )
@@ -554,7 +554,7 @@ async fn initialize(
 ) -> Ui {
     // If output files from an earlier run exist, say so first: initializing keeps them.
     if !q.checked && !q.force {
-        let check = kit::call(&st, crate::cli_check_initialize_handler, wid(id))
+        let check = kit::host(&st, "/api/cli/check-initialize", wid(id))
             .await
             .and_then(kit::cli_result)
             .ok()
@@ -609,9 +609,9 @@ async fn reinitialize(
 async fn run_init(st: &Arc<AppState>, id: i64, cmd: &str, force: bool) -> Ui {
     let body = json!({ "workflow_id": id.to_string(), "force": force });
     let r = if cmd == "initialize" {
-        kit::call(st, crate::cli_initialize_handler, body).await
+        kit::host(st, "/api/cli/initialize", body).await
     } else {
-        kit::call(st, crate::cli_reinitialize_handler, body).await
+        kit::host(st, "/api/cli/reinitialize", body).await
     }
     .and_then(kit::cli_result);
     let label = if cmd == "initialize" {

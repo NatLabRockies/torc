@@ -7,13 +7,14 @@
 //! in-process and translates its SSE events into line appends. That handler kills a watch when
 //! its stream is dropped, and lets a run keep going (stoppable through `local_runs`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use axum::{
     Router,
     extract::{Path, Query, State},
-    response::{IntoResponse, Response},
+    http::Method,
+    response::Response,
     routing::post,
 };
 use futures::StreamExt;
@@ -129,13 +130,13 @@ async fn stream(
     State(st): State<Arc<AppState>>,
     Path((id, mode)): Path<(i64, String)>,
 ) -> Response {
-    let params = HashMap::from([
-        ("workflow_id".to_string(), id.to_string()),
-        ("mode".to_string(), mode.clone()),
-    ]);
-    let resp = crate::cli_run_stream_handler(State(st), Query(params))
-        .await
-        .into_response();
+    // `mode` comes from the URL path; keep it from adding query parameters.
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("workflow_id", &id.to_string())
+        .append_pair("mode", &mode)
+        .finish();
+    let path = format!("/api/cli/run-stream?{query}");
+    let resp = kit::host_response(&st, Method::GET, &path, None).await;
     let ok = resp.status().is_success();
     let mut body = resp.into_body().into_data_stream().ready_chunks(64);
     let watching = mode != "run";
@@ -145,16 +146,18 @@ async fn stream(
             yield finish(id, &mode, "failed", vec![("error", "Could not start the command".into())]);
             return;
         }
-        let mut buf = String::new();
+        // Bytes, decoded per event: a forwarded stream's chunks can split a UTF-8 character.
+        let mut buf: Vec<u8> = Vec::new();
         let mut count = 1usize;
         let mut end: Option<String> = None;
         while let Some(chunks) = body.next().await {
             for c in chunks.into_iter().flatten() {
-                buf.push_str(&String::from_utf8_lossy(&c));
+                buf.extend_from_slice(&c);
             }
             let mut out: Vec<(&str, String)> = Vec::new();
-            while let Some(i) = buf.find("\n\n") {
-                let block: String = buf.drain(..i + 2).collect();
+            while let Some(i) = buf.windows(2).position(|w| w == b"\n\n") {
+                let block: Vec<u8> = buf.drain(..i + 2).collect();
+                let block = String::from_utf8_lossy(&block);
                 let (mut event, mut data) = ("message", Vec::new());
                 for l in block.lines() {
                     if let Some(e) = l.strip_prefix("event:") {
@@ -254,9 +257,9 @@ async fn stop(
             "Stopping the run and terminating its jobs…".into(),
         )]),
     );
-    let r: Result<Value, String> = kit::call(
+    let r: Result<Value, String> = kit::host(
         &st,
-        crate::cli_stop_run_handler,
+        "/api/cli/stop-run",
         json!({ "workflow_id": id.to_string() }),
     )
     .await

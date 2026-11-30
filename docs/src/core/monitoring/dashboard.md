@@ -83,6 +83,8 @@ Options:
       --no-token              Serve the API without a token (only behind an authenticating proxy)
   -a, --api-url <API_URL>     Torc server API URL [default: http://localhost:8080/torc-service/v1]
       --torc-bin <PATH>       Path to torc CLI binary [default: torc]
+      --agent-url <URL>       Another torc-dash that runs torc commands, file access, and AI chat
+                              for this one [env: TORC_DASH_AGENT_URL]
       --torc-server-bin       Path to torc-server binary [default: torc-server]
       --standalone            Auto-start torc-server alongside dashboard
       --server-port <PORT>    Server port in standalone mode (0 = auto-detect) [default: 0]
@@ -107,6 +109,39 @@ Options:
       --github-models-base-url     GitHub Models URL [default: https://models.inference.ai.azure.com]
       --github-models-model        GitHub Models model [default: gpt-4o] [env: GITHUB_MODELS_MODEL]
 ```
+
+### Running the UI Apart from the Torc Commands
+
+By default one torc-dash does everything: it renders the UI, reads from torc-server, runs `torc`
+commands, and reads job files. On an HPC system that means running it on a login node and viewing it
+through an SSH tunnel, so every click crosses the tunnel.
+
+If your computer can reach torc-server directly, you can run a second torc-dash on your computer for
+the UI and keep the first one only for what needs the login node:
+
+```bash
+# On the login node
+torc-dash --socket /tmp/torc-dash-$USER.sock --api-url https://torc.example.org/torc-service/v1
+
+# On your computer: forward a port to that socket, then start the UI
+ssh -N -L 8091:/tmp/torc-dash-$USER.sock user@login.example.org &
+torc-dash --api-url https://torc.example.org/torc-service/v1 --agent-url http://127.0.0.1:8091
+```
+
+The torc-dash on your computer renders pages and reads workflows, jobs, and events straight from
+torc-server. It forwards torc commands (create, submit, run, recover), job files and logs, resource
+databases, Slurm queries, downloads, and AI chat to the one on the login node.
+
+- Both must use the **same torc-server** and the **same torc version**. The dashboard warns when
+  they differ.
+- Your computer needs the server login too (`TORC_PASSWORD`). The user name defaults to the one on
+  the login node.
+- `--agent-url` cannot be combined with `--standalone`.
+- If the other torc-dash listens on TCP instead of a socket, pass its token in
+  `TORC_DASH_AGENT_TOKEN`.
+
+[Torc Desktop](./desktop.md) sets all of this up when you choose **Run the dashboard on this
+computer**.
 
 ## Features
 

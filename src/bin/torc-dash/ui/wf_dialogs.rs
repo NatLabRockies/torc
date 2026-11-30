@@ -132,8 +132,7 @@ async fn plan(State(st): State<Arc<AppState>>, Path(id): Path<i64>) -> Response 
         close_button("Close"),
     ));
     two_step(first, async move {
-        let r: Result<Value, String> =
-            kit::call(&st, crate::cli_execution_plan_handler, wid(id)).await;
+        let r: Result<Value, String> = kit::host(&st, "/api/cli/execution-plan", wid(id)).await;
         let body = match r.and_then(kit::op_result) {
             Ok(p) => plan_body(&p),
             Err(e) => kit::error_box(&e),
@@ -363,7 +362,7 @@ async fn run_recover(
         "retry_unknown": o.unknown,
         "output_dir": kit::resolve_log_base_dir(out, sub.as_deref()),
     });
-    let data = kit::op_result(kit::call(st, crate::cli_recover_handler, body).await?)?;
+    let data = kit::op_result(kit::host(st, "/api/cli/recover", body).await?)?;
     if data.get("result").is_none_or(Value::is_null) {
         return Err("No recovery data available.".into());
     }
@@ -577,7 +576,7 @@ impl RetryQuery {
 
 async fn run_sync(st: &Arc<AppState>, id: i64, apply: bool) -> Result<Value, String> {
     let body = json!({ "workflow_id": id.to_string(), "dry_run": !apply });
-    kit::op_result(kit::call(st, crate::cli_sync_status_handler, body).await?)
+    kit::op_result(kit::host(st, "/api/cli/sync-status", body).await?)
 }
 
 async fn sync(
@@ -1156,7 +1155,7 @@ async fn import_submit(State(st): State<Arc<AppState>>, Sig(s): Sig<ImportSig>) 
         }
         body["file_path"] = Value::String(f.path.trim().to_string());
     }
-    let r = kit::call(&st, crate::cli_import_handler, body)
+    let r = kit::host(&st, "/api/cli/import", body)
         .await
         .and_then(kit::cli_result);
     match r {

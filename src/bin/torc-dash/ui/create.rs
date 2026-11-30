@@ -240,8 +240,7 @@ impl Report {
 
 /// Dry-run create through the validate handler. An invalid spec is a report with errors.
 pub async fn validate_spec(st: &Arc<AppState>, body: Value) -> Report {
-    let res: Result<crate::CliResponse, String> =
-        kit::call(st, crate::cli_validate_handler, body).await;
+    let res: Result<crate::CliResponse, String> = kit::host(st, "/api/cli/validate", body).await;
     match res {
         Ok(r) => match serde_json::from_str::<Report>(&r.stdout) {
             Ok(rep) => rep,
@@ -327,7 +326,7 @@ async fn hpc_profiles(st: &Arc<AppState>) -> (Vec<Profile>, String) {
         profiles: Vec<Profile>,
         detected_profile: Option<String>,
     }
-    let r: Res = kit::json_of(crate::cli_hpc_profiles_handler(State(st.clone())).await)
+    let r: Res = kit::host_get(st, "/api/cli/hpc-profiles")
         .await
         .unwrap_or_default();
     if !r.success {
@@ -798,9 +797,9 @@ async fn create_workflow(st: &Arc<AppState>, f: Form) -> Ui {
         Some((account, profile)) => {
             body["account"] = json!(account);
             body["profile"] = json!(profile);
-            kit::call(st, crate::cli_create_slurm_handler, body).await
+            kit::host(st, "/api/cli/create-slurm", body).await
         }
-        None => kit::call(st, crate::cli_create_handler, body).await,
+        None => kit::host(st, "/api/cli/create", body).await,
     }
     .and_then(kit::cli_result);
     match r {

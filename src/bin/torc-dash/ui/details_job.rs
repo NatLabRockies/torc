@@ -181,7 +181,10 @@ pub async fn job_ui(ui: Ui, st: &AppState, id: i64, mut s: JobSig, part: bool) -
 /// The modal's title and body.
 async fn render(st: &AppState, id: i64, s: &JobSig) -> (String, Markup) {
     match load_job(st, id).await {
-        Ok(d) => (format!("Job {}", text(&d.job, "name")), body(&d, s).await),
+        Ok(d) => (
+            format!("Job {}", text(&d.job, "name")),
+            body(st, &d, s).await,
+        ),
         Err(e) => (
             format!("Job {id}"),
             html! { div #job-body.empty.error-text { "Error loading job details: " (e) } },
@@ -189,7 +192,7 @@ async fn render(st: &AppState, id: i64, s: &JobSig) -> (String, Markup) {
     }
 }
 
-async fn body(d: &JobDetails, s: &JobSig) -> Markup {
+async fn body(st: &AppState, d: &JobDetails, s: &JobSig) -> Markup {
     let job = &d.job;
     let id = int(job, "id").unwrap_or_default();
     let wf = int(job, "workflow_id").unwrap_or_default();
@@ -252,7 +255,7 @@ async fn body(d: &JobDetails, s: &JobSig) -> Markup {
     let open_job = |j: &Value| format!("@get('/ui/job/{}')", int(j, "id").unwrap_or_default());
 
     let content = match tab {
-        "logs" => logs_tab(d, s, &reload).await,
+        "logs" => logs_tab(st, d, s, &reload).await,
         "files" => html! {
             (section("Input files", "No input files", &d.input_files, file_head(), file_cells, Some(&open_file)))
             (section("Output files", "No output files", &d.output_files, file_head(), file_cells, Some(&open_file)))
@@ -318,7 +321,7 @@ async fn body(d: &JobDetails, s: &JobSig) -> Markup {
     }
 }
 
-async fn logs_tab(d: &JobDetails, s: &JobSig, reload: &str) -> Markup {
+async fn logs_tab(st: &AppState, d: &JobDetails, s: &JobSig, reload: &str) -> Markup {
     let n = d.results.len();
     if n == 0 {
         return html! { div.empty { "No results yet. Logs are available after the job runs." } };
@@ -356,6 +359,7 @@ async fn logs_tab(d: &JobDetails, s: &JobSig, reload: &str) -> Markup {
             }
         }
         (view::log_pane(
+            st,
             &[format!("{base}.o"), format!("{base}.log")],
             &[format!("{base}.e"), format!("{base}.log")],
             &s.details.stream,
@@ -473,7 +477,7 @@ pub async fn rerun(st: &Arc<AppState>, ids: &[i64]) -> Ui {
     } else {
         format!("{} jobs", ids.len())
     };
-    match kit::call(st, crate::cli_reset_jobs_handler, json!({ "job_ids": ids }))
+    match kit::host(st, "/api/cli/reset-jobs", json!({ "job_ids": ids }))
         .await
         .and_then(kit::cli_result)
     {

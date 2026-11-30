@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::{
-    Json, Router,
+    Router,
     extract::{Query, State},
     routing::{get, post},
 };
@@ -269,7 +269,7 @@ async fn jobs_view(st: &Arc<AppState>, g: &G, id: i64, d: &Dbg) -> (Markup, Opti
                     strong { (job.name) }
                     span.faint.mono { "#" (job.id.unwrap_or_default()) }
                 }
-                (log_viewer(&p, d).await)
+                (log_viewer(st, &p, d).await)
             }
         }
     };
@@ -338,19 +338,14 @@ fn row_status(r: &Row) -> String {
     }
 }
 
-async fn read_file(path: &str) -> Value {
-    kit::json_of(
-        crate::cli_read_file_handler(Json(crate::ReadFileRequest {
-            path: path.to_string(),
-        }))
-        .await,
-    )
-    .await
-    .unwrap_or_else(|e| json!({ "success": false, "error": e, "exists": true }))
+async fn read_file(st: &AppState, path: &str) -> Value {
+    kit::host(st, "/api/cli/read-file", json!({ "path": path }))
+        .await
+        .unwrap_or_else(|e| json!({ "success": false, "error": e, "exists": true }))
 }
 
 /// stdout/stderr of one result (`base` + .o/.e, or the combined .log), with find-in-log.
-async fn log_viewer(base: &str, d: &Dbg) -> Markup {
+async fn log_viewer(st: &AppState, base: &str, d: &Dbg) -> Markup {
     let stream = if d.stream == "stderr" {
         "stderr"
     } else {
@@ -359,10 +354,10 @@ async fn log_viewer(base: &str, d: &Dbg) -> Markup {
     let path = format!("{base}.{}", if stream == "stderr" { "e" } else { "o" });
     // With stdio mode "combined", the runner writes one .log instead of .o and .e.
     let mut shown = path.clone();
-    let mut r = read_file(&path).await;
+    let mut r = read_file(st, &path).await;
     if r.get("exists") == Some(&Value::Bool(false)) {
         let alt = format!("{base}.log");
-        let r2 = read_file(&alt).await;
+        let r2 = read_file(st, &alt).await;
         if r2.get("exists") != Some(&Value::Bool(false)) {
             (shown, r) = (alt, r2);
         }
@@ -624,7 +619,11 @@ struct TailQuery {
 }
 
 /// Poll the live-tail panes: append what each file gained since its offset.
-async fn tail(Query(q): Query<TailQuery>, Sig(sig): Sig<Value>) -> Ui {
+async fn tail(
+    State(st): State<Arc<AppState>>,
+    Query(q): Query<TailQuery>,
+    Sig(sig): Sig<Value>,
+) -> Ui {
     let d: Dbg = kit::ns(&sig, "debug");
     let panes: HashMap<String, String> = serde_json::from_str(&q.panes).unwrap_or_default();
     let mut ui = Ui::new();
@@ -634,7 +633,25 @@ async fn tail(Query(q): Query<TailQuery>, Sig(sig): Sig<Value>) -> Ui {
             continue;
         }
         let prev = d.off.get(&pid).and_then(Value::as_u64);
-        let (note, err) = match crate::tail_file(&path, prev).await {
+        #[derive(Deserialize)]
+        struct Tail {
+            exists: bool,
+            content: String,
+            offset: u64,
+            error: Option<String>,
+        }
+        let r: Result<Tail, String> = kit::host(
+            &st,
+            "/api/cli/tail-file",
+            json!({ "path": path, "offset": prev }),
+        )
+        .await;
+        // The route reports a failed read in `error`.
+        let r = r.and_then(|r| match r.error {
+            Some(e) => Err(e),
+            None => Ok(r),
+        });
+        let (note, err) = match r {
             Ok(r) => {
                 offsets.insert(pid.clone(), json!(r.offset));
                 if !r.content.is_empty() {
@@ -656,7 +673,7 @@ async fn tail(Query(q): Query<TailQuery>, Sig(sig): Sig<Value>) -> Ui {
                 }
             }
             // Keep our offset so a fresh tail still starts near the end once readable.
-            Err(e) => (format!("Failed to read file: {e}"), true),
+            Err(e) => (e, true),
         };
         // Morph patches are skipped inside the ignore-morph pane; append and drop the old note.
         ui = ui.append(
@@ -1071,9 +1088,9 @@ async fn slurm_logs(State(st): State<Arc<AppState>>, Sig(sig): Sig<Value>) -> Ui
     };
     let d: Dbg = kit::ns(&sig, "debug");
     let r = envelope(
-        kit::call(
+        kit::host(
             &st,
-            crate::cli_slurm_parse_logs_handler,
+            "/api/cli/slurm-parse-logs",
             json!({ "workflow_id": id, "output_dir": base, "errors_only": d.errors_only }),
         )
         .await,
@@ -1148,9 +1165,9 @@ async fn sacct(State(st): State<Arc<AppState>>, Sig(sig): Sig<Value>) -> Ui {
         return Ui::new();
     };
     let r = envelope(
-        kit::call(
+        kit::host(
             &st,
-            crate::cli_slurm_sacct_handler,
+            "/api/cli/slurm-sacct",
             json!({ "workflow_id": id, "output_dir": base }),
         )
         .await,
