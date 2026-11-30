@@ -366,8 +366,13 @@ EXAMPLES:
         #[arg(long)]
         clear_labels: bool,
     },
-    /// Delete one or more jobs
+    /// Delete one or more uninitialized jobs that no other job depends on
     #[command(after_long_help = "\
+A job can be deleted only while it is uninitialized, and only if no other job
+depends on it (explicitly, or by reading a file or user_data it produces).
+Reset an initialized job with `torc jobs reset-status` first, and delete
+dependent jobs before the jobs they depend on.
+
 EXAMPLES:
     # Delete a single job
     torc jobs delete 456
@@ -380,10 +385,12 @@ EXAMPLES:
         #[arg(num_args = 1..)]
         ids: Vec<i64>,
     },
-    /// Delete all jobs for a workflow
+    /// Delete all jobs for a workflow (all must be uninitialized)
     #[command(
         name = "delete-all",
         after_long_help = "\
+Every job must be uninitialized; reset the workflow's status first if not.
+
 EXAMPLES:
     # Delete all jobs from a workflow
     torc jobs delete-all 123
@@ -968,8 +975,11 @@ pub fn handle_job_commands(config: &Configuration, command: &JobCommands, format
                         deleted_jobs.push(removed_job);
                     }
                     Err(e) => {
-                        // This should not happen since we validated existence above
-                        eprintln!("Unexpected error deleting job {}: {:?}", id, e);
+                        // The server refuses jobs that are not uninitialized or have dependents.
+                        print_error(&format!("deleting job {}", id), &e);
+                        if !deleted_jobs.is_empty() {
+                            eprintln!("{} earlier job(s) were deleted.", deleted_jobs.len());
+                        }
                         std::process::exit(1);
                     }
                 }

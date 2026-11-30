@@ -5065,26 +5065,119 @@ fn test_on_jobs_ready_does_not_fire_when_all_gates_canceled(start_server: &Serve
     assert!(!action_is_pending(config, workflow_id, action_id));
 }
 
-/// Deleting a gate job that does not satisfy the trigger removes it from the action's gates, so
-/// the remaining gates can still fire it.
+/// on_jobs_complete follows on_jobs_ready: gates canceled because a blocking job failed do not
+/// hold the action back, but an action whose gates were all canceled never fires (nothing ran).
 #[rstest]
-fn test_deleted_unsatisfied_gate_does_not_wedge_action(start_server: &ServerProcess) {
+fn test_on_jobs_complete_with_canceled_gates(start_server: &ServerProcess) {
     let config = &start_server.config;
-    let workflow = create_test_workflow(config, "deleted_gate_job");
+    let workflow = create_test_workflow(config, "on_jobs_complete_canceled_gates");
     let workflow_id = workflow.id.unwrap();
     let upstream = create_test_job(config, workflow_id, "upstream")
         .unwrap()
         .id
         .unwrap();
-    let blocked_gate = create_dependent_job(config, workflow_id, "blocked_gate", upstream);
+    let canceled_a = create_dependent_job(config, workflow_id, "canceled_a", upstream);
+    let canceled_b = create_dependent_job(config, workflow_id, "canceled_b", upstream);
+    let independent = create_test_job(config, workflow_id, "independent")
+        .unwrap()
+        .id
+        .unwrap();
+    let create = |gates: Vec<i64>| {
+        apis::workflow_actions_api::create_workflow_action(
+            config,
+            workflow_id,
+            workflow_action(
+                workflow_id,
+                "on_jobs_complete",
+                "run_commands",
+                json!({"commands": ["echo done"]}),
+                Some(gates),
+            ),
+        )
+        .expect("create action")
+        .id
+        .unwrap()
+    };
+    let all_canceled = create(vec![canceled_a, canceled_b]);
+    let some_canceled = create(vec![canceled_a, independent]);
+    let manager = WorkflowManager::new(
+        config.clone(),
+        TorcConfig::load().unwrap_or_default(),
+        workflow,
+    );
+    manager.initialize(true).expect("initialize");
+    let run_id = manager.get_run_id().expect("run_id");
+    let compute_node_id = create_test_compute_node(config, workflow_id).expect("compute node");
+
+    run_job_to_status(
+        config,
+        workflow_id,
+        upstream,
+        run_id,
+        compute_node_id,
+        1,
+        JobStatus::Failed,
+    );
+    wait_for_job_status(config, canceled_a, JobStatus::Canceled);
+    wait_for_job_status(config, canceled_b, JobStatus::Canceled);
+    assert!(!action_is_pending(config, workflow_id, all_canceled));
+    assert!(!action_looks_triggered(config, workflow_id, all_canceled));
+    // Still waiting on the gate that can run.
+    assert!(!action_is_pending(config, workflow_id, some_canceled));
+
+    run_job_to_status(
+        config,
+        workflow_id,
+        independent,
+        run_id,
+        compute_node_id,
+        0,
+        JobStatus::Completed,
+    );
+    assert!(action_is_pending(config, workflow_id, some_canceled));
+    assert!(!action_is_pending(config, workflow_id, all_canceled));
+}
+
+/// Deleting a gate job that does not satisfy the trigger removes it from the action's gates, so
+/// the remaining gates can still fire it. Only uninitialized jobs can be deleted, so the
+/// unsatisfied gate is a job added after initialization.
+#[rstest]
+fn test_deleted_unsatisfied_gate_does_not_wedge_action(start_server: &ServerProcess) {
+    let config = &start_server.config;
+    let workflow = create_test_workflow(config, "deleted_gate_job");
+    let workflow_id = workflow.id.unwrap();
     let ready_gate = create_test_job(config, workflow_id, "ready_gate")
         .unwrap()
         .id
         .unwrap();
-    let (action_id, _, _) = on_jobs_ready_action(config, workflow, vec![blocked_gate, ready_gate]);
+    WorkflowManager::new(
+        config.clone(),
+        TorcConfig::load().unwrap_or_default(),
+        workflow,
+    )
+    .initialize(true)
+    .expect("initialize");
+    let late_gate = create_test_job(config, workflow_id, "late_gate")
+        .unwrap()
+        .id
+        .unwrap();
+    let action_id = apis::workflow_actions_api::create_workflow_action(
+        config,
+        workflow_id,
+        workflow_action(
+            workflow_id,
+            "on_jobs_ready",
+            "schedule_nodes",
+            schedule_nodes_config(),
+            Some(vec![late_gate, ready_gate]),
+        ),
+    )
+    .expect("create action")
+    .id
+    .unwrap();
     assert!(!action_is_pending(config, workflow_id, action_id));
 
-    apis::jobs_api::delete_job(config, blocked_gate).expect("delete gate job");
+    apis::jobs_api::delete_job(config, late_gate).expect("delete gate job");
     assert!(action_is_pending(config, workflow_id, action_id));
 }
 
@@ -5183,6 +5276,9 @@ fn test_on_jobs_complete_does_not_fire_when_all_gates_deleted(start_server: &Ser
     let config = &start_server.config;
     let (_m, workflow_id, jobs, action_id, _run_id, _cn) =
         gated_workflow(config, "all_deleted_gates", "on_jobs_complete", &["a", "b"]);
+    // Only uninitialized jobs can be deleted.
+    apis::workflows_api::reset_job_status(config, workflow_id, None, None, None)
+        .expect("reset job status");
     for job_id in &jobs {
         apis::jobs_api::delete_job(config, *job_id).expect("delete gate job");
     }

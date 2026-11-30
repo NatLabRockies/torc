@@ -96,3 +96,15 @@ jobs:
     command: >-
       bash slurm-tests/scripts/run_child_test.sh
       in_memory_exec PLACEHOLDER_ACCOUNT PLACEHOLDER_PARTITION
+
+  - name: action_job_gates
+    resource_requirements: parent_resources
+    command: >-
+      bash slurm-tests/scripts/run_child_test.sh
+      action_job_gates PLACEHOLDER_ACCOUNT PLACEHOLDER_PARTITION
+
+  - name: action_reinit_rearm
+    resource_requirements: parent_resources
+    command: >-
+      bash slurm-tests/scripts/run_child_test.sh
+      action_reinit_rearm PLACEHOLDER_ACCOUNT PLACEHOLDER_PARTITION
