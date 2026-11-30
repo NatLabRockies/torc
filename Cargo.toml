@@ -67,6 +67,7 @@ async-trait = "0.1.24"
 async-stream = "0.3"
 axum = { version = "0.8", features = ["tokio", "http1", "http2"] }
 tower = "0.5"
+tower-http = { version = "0.6", features = ["compression-gzip"] }
 mime_guess = "2.0"
 hyper = { version = "1", features = ["full"] }
 http-body = "1"
@@ -117,6 +118,9 @@ schemars = "1.0"
 # Dashboard-specific
 uuid = { version = "1.23", features = ["v4"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "server-graceful", "service"] }
+maud = { version = "0.27", features = ["axum"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+rust-sugiyama = "0.4"
 utoipa = { version = "6.0", features = ["axum_extras", "yaml"] }
 
 # TLS
@@ -131,9 +135,8 @@ edition.workspace = true
 repository.workspace = true
 description.workspace = true
 rust-version = "1.95.0"
-# Not needed to build the crate: the desktop app is its own crate, and the dashboard UI is embedded
-# from the prebuilt torc-dash/static/app/.
-exclude = ["torc-desktop/", "torc-dash/web/"]
+# Not needed to build the crate: the desktop app is its own crate.
+exclude = ["torc-desktop/"]
 
 [[bin]]
 name = "torc"
@@ -281,6 +284,7 @@ dash = [
     "config",
     "dep:axum",
     "dep:tower",
+    "dep:tower-http",
     "dep:mime_guess",
     "dep:uuid",
     "dep:hyper-util",
@@ -291,6 +295,10 @@ dash = [
     "dep:anyhow",
     "dep:tracing",
     "dep:rmcp",
+    "dep:maud",
+    "dep:pulldown-cmark",
+    "dep:rust-sugiyama",
+    "dep:serde_yaml",
 ]
 openapi-codegen = [
     "server",
@@ -395,10 +403,14 @@ tempfile = { version = "3", optional = true }
 # Dashboard dependencies (optional)
 axum = { workspace = true, optional = true }
 tower = { workspace = true, optional = true }
+tower-http = { workspace = true, optional = true }
 mime_guess = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }
 utoipa = { workspace = true, optional = true }
+maud = { workspace = true, optional = true }
+pulldown-cmark = { workspace = true, optional = true }
+rust-sugiyama = { workspace = true, optional = true }
 
 # Configuration management
 config = { workspace = true, optional = true }
