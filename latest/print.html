@@ -7692,6 +7692,8 @@ torc-dash
       --no-token              Serve the API without a token (only behind an authenticating proxy)
   -a, --api-url &lt;API_URL&gt;     Torc server API URL [default: http://localhost:8080/torc-service/v1]
       --torc-bin &lt;PATH&gt;       Path to torc CLI binary [default: torc]
+      --agent-url &lt;URL&gt;       Another torc-dash that runs torc commands, file access, and AI chat
+                              for this one [env: TORC_DASH_AGENT_URL]
       --torc-server-bin       Path to torc-server binary [default: torc-server]
       --standalone            Auto-start torc-server alongside dashboard
       --server-port &lt;PORT&gt;    Server port in standalone mode (0 = auto-detect) [default: 0]
@@ -7716,6 +7718,33 @@ torc-dash
       --github-models-base-url     GitHub Models URL [default: https://models.inference.ai.azure.com]
       --github-models-model        GitHub Models model [default: gpt-4o] [env: GITHUB_MODELS_MODEL]
 </code></pre>
+<h3 id="running-the-ui-apart-from-the-torc-commands"><a class="header" href="#running-the-ui-apart-from-the-torc-commands">Running the UI Apart from the Torc Commands</a></h3>
+<p>By default one torc-dash does everything: it renders the UI, reads from torc-server, runs <code>torc</code>
+commands, and reads job files. On an HPC system that means running it on a login node and viewing it
+through an SSH tunnel, so every click crosses the tunnel.</p>
+<p>If your computer can reach torc-server directly, you can run a second torc-dash on your computer for
+the UI and keep the first one only for what needs the login node:</p>
+<pre><code class="language-bash"># On the login node
+torc-dash --socket /tmp/torc-dash-$USER.sock --api-url https://torc.example.org/torc-service/v1
+
+# On your computer: forward a port to that socket, then start the UI
+ssh -N -L 8091:/tmp/torc-dash-$USER.sock user@login.example.org &amp;
+torc-dash --api-url https://torc.example.org/torc-service/v1 --agent-url http://127.0.0.1:8091
+</code></pre>
+<p>The torc-dash on your computer renders pages and reads workflows, jobs, and events straight from
+torc-server. It forwards torc commands (create, submit, run, recover), job files and logs, resource
+databases, Slurm queries, downloads, and AI chat to the one on the login node.</p>
+<ul>
+<li>Both must use the <strong>same torc-server</strong> and the <strong>same torc version</strong>. The dashboard warns when
+they differ.</li>
+<li>Your computer needs the server login too (<code>TORC_PASSWORD</code>). The user name defaults to the one on
+the login node.</li>
+<li><code>--agent-url</code> cannot be combined with <code>--standalone</code>.</li>
+<li>If the other torc-dash listens on TCP instead of a socket, pass its token in
+<code>TORC_DASH_AGENT_TOKEN</code>.</li>
+</ul>
+<p><a href="core/monitoring/./desktop.html">Torc Desktop</a> sets all of this up when you choose <strong>Run the dashboard on this
+computer</strong>.</p>
 <h2 id="features"><a class="header" href="#features">Features</a></h2>
 <p>The sidebar switches between tabs. Tabs that work on one workflow (Details, Graph, Events,
 Debugging, Resources) share a <strong>workflow picker</strong> in the top bar. Data refreshes automatically
@@ -8202,14 +8231,34 @@ resolve against your home directory. Default: your home directory.</li>
 <p>Opens an SSH session to a login node, starts <code>torc-dash</code> there on a private UNIX socket, and
 forwards it to the app. Nothing listens on a network port on the login node.</p>
 <ul>
-<li><strong>Login node</strong>: <code>user@host</code>, or a host alias from <code>~/.ssh/config</code>. The app uses your system <code>ssh</code>
+<li>
+<p><strong>Login node</strong>: <code>user@host</code>, or a host alias from <code>~/.ssh/config</code>. The app uses your system <code>ssh</code>
 (OpenSSH 8.4 or later; included in macOS, Linux, and Windows 10+), so <code>~/.ssh/config</code>,
 <code>ProxyJump</code>, keys, and Kerberos work as usual. Password, MFA, and host-key prompts appear in the
-app.</li>
-<li><strong>Environment setup</strong> (optional): a command that runs first, such as <code>module load torc</code>. Use it to
-put <code>torc-dash</code> on the <code>PATH</code>.</li>
-<li><strong>Working directory</strong> (optional): where workflows run and write output, such as <code>/scratch/$USER</code>.
-Shell syntax (<code>~</code>, <code>$VARS</code>) works. Default: your home directory.</li>
+app.</p>
+</li>
+<li>
+<p><strong>Environment setup</strong> (optional): a command that runs first, such as <code>module load torc</code>. Use it to
+put <code>torc-dash</code> on the <code>PATH</code>.</p>
+</li>
+<li>
+<p><strong>Working directory</strong> (optional): where workflows run and write output, such as <code>/scratch/$USER</code>.
+Shell syntax (<code>~</code>, <code>$VARS</code>) works. Default: your home directory.</p>
+</li>
+<li>
+<p><strong>Dashboard</strong>: where the dashboard itself runs.</p>
+<ul>
+<li><strong>Run the dashboard on the login node</strong> (default): everything runs there and the app shows it
+through the SSH session. Works whenever SSH does.</li>
+<li><strong>Run the dashboard on this computer</strong>: the bundled <code>torc-dash</code> runs here and talks to
+torc-server directly, which makes browsing workflows and jobs more responsive. Torc commands,
+job files and logs, and AI chat still run on the login node. This needs a shared torc-server URL
+that this computer can reach (not a private server, and not <code>localhost</code>), the same torc version
+on the login node as the app, and the server login on this computer as well (see
+<a href="core/monitoring/desktop.html#torc-server">Torc server</a>). If this computer cannot reach the server, the app says so; use the
+login node option instead.</li>
+</ul>
+</li>
 </ul>
 <p>The remote command runs under <code>bash -l</code>, so your login profile (<code>~/.bash_profile</code>) is read.
 <code>torc-dash</code> must be installed on the login node; see
@@ -8227,10 +8276,17 @@ set, it uses <code>http://localhost:8080/torc-service/v1</code>. A URL entered h
 database is <code>~/torc-desktop.db</code> on the login node, or in the app's data folder locally
 (<code>~/Library/Application Support/com.github.natlabrockies.torc-desktop/torc.db</code> on macOS).</li>
 </ul>
-<p>If the shared server requires a login, set <code>TORC_PASSWORD</code> (and <code>TORC_USERNAME</code> if it differs from
-<code>USER</code>) where torc-dash runs: in <code>~/.bash_profile</code> on the login node, or in your login-shell profile
-locally (<code>~/.zprofile</code> for zsh; <code>~/.zshrc</code> is not read). See
+<p>If the shared server requires a login, the recommended way is to set <code>TORC_PASSWORD</code> (and
+<code>TORC_USERNAME</code> if it differs from <code>USER</code>) where torc-dash runs: in <code>~/.bash_profile</code> on the login
+node, or in your login-shell profile locally (<code>~/.zprofile</code> for zsh; <code>~/.zshrc</code> is not read). The
+<code>torc</code> commands you run in a terminal then use the same login. See
 <a href="core/monitoring/../how-to/set-up-authentication.html">Set Up Authentication</a>.</p>
+<p>When the dashboard runs on this computer for a remote login node, both sides need the login: set it
+in both profiles, or enter it in <strong>Server login</strong>, which applies to both.</p>
+<p>Alternatively, open <strong>Server login</strong> under the shared server URL and enter a user name, a password,
+or both. They override the profile's <code>TORC_USERNAME</code> and <code>TORC_PASSWORD</code> for the dashboard and the
+commands it runs, for that session only. The user name is saved with the connection; the password is
+never saved, so you enter it each time you connect.</p>
 <p>The app remembers the form between launches.</p>
 <h3 id="saved-connections"><a class="header" href="#saved-connections">Saved connections</a></h3>
 <p>To switch between several clusters or servers, name the current form under <strong>Save as</strong> and click
@@ -25136,6 +25192,34 @@ Torc Desktop parses this line to learn the port in local mode.</li>
 <tr><td>Info</td><td><code>/api/version</code>, <code>/api/user</code></td><td>torc-dash itself</td></tr>
 </tbody></table>
 </div>
+<h3 id="host-routes-and---agent-url"><a class="header" href="#host-routes-and---agent-url">Host routes and <code>--agent-url</code></a></h3>
+<p>Everything under <code>/api/cli/</code>, <code>/api/download/</code>, and <code>/api/chat</code> is a <strong>host route</strong>: it needs the
+machine that has the <code>torc</code> CLI, the job files, Slurm, and the MCP server. The UI modules never call
+those handlers directly. They go through <code>ui::kit::host</code>, which sends a request to the host routes'
+router in-process.</p>
+<p>That router has one middleware, <code>forward_to_agent</code>. Without <code>--agent-url</code> it runs the handler. With
+it, it sends the request to the same path on another torc-dash (the agent, normally on a login node
+behind an SSH forward) and streams the reply back, so <code>run-stream</code> and chat keep working as event
+streams. Requests the browser makes to these routes directly (downloads) take the same path. An
+unreachable agent answers <code>502</code> with an error the UI shows.</p>
+<p>This splits torc-dash along the line that matters for latency: rendering and torc-server reads,
+which are most interactions, run next to the user, while only the operations tied to the login node
+cross the SSH tunnel. Because local and forwarded calls use the same routes, single-process mode
+exercises the same code paths that split mode depends on.</p>
+<p>Details:</p>
+<ul>
+<li><strong>Same server.</strong> The agent runs <code>torc</code> against its own <code>--api-url</code>. <code>/api/version</code> compares both
+URLs and both versions and reports a difference, which the UI shows as a warning.</li>
+<li><strong>User name.</strong> The torc commands run as the agent's user, so at startup torc-dash asks the agent's
+<code>/api/user</code> and uses that name for workflow filters and the server login, unless <code>TORC_USERNAME</code>
+is set.</li>
+<li><strong>Not forwarded.</strong> <code>/api/version</code>, <code>/api/user</code>, <code>/api/workflow-schema</code>, and the managed-server
+routes describe this process. The spec editor's live validation also runs here, so checks that
+read files next to the spec (such as <code>parameters_file</code>) see this computer's files; <code>torc create</code>
+on the agent is authoritative.</li>
+<li><strong>Same-origin checks</strong> for chat happen in the UI route, before the request loses the browser's
+headers.</li>
+</ul>
 <h3 id="torc-server-authentication"><a class="header" href="#torc-server-authentication">torc-server authentication</a></h3>
 <p>If torc-server requires a login, torc-dash reads <code>TORC_PASSWORD</code> (and <code>TORC_USERNAME</code>, defaulting to
 <code>USER</code>) at startup, exactly as the CLI does, and adds HTTP basic auth to its requests to
@@ -25452,6 +25536,31 @@ SSH tunnel, and remembering to stop everything afterwards. The goals:</p>
 collects the target and calls the <code>connect</code> command in <code>src-tauri/src/main.rs</code>, which starts the
 session, waits for the dashboard, and navigates the window to it. From then on the window shows
 torc-dash's own UI.</p>
+<h2 id="dashboard-on-this-computer-split-mode"><a class="header" href="#dashboard-on-this-computer-split-mode">Dashboard on this computer (split mode)</a></h2>
+<p>With <strong>Run the dashboard on this computer</strong>, a remote session has two processes. ssh starts
+torc-dash on the login node exactly as in remote mode, but forwards it to a spare local port. Then
+the bundled torc-dash starts locally on the target's stable port with
+<code>--agent-url http://127.0.0.1:&lt;spare port&gt;</code> and the same <code>--api-url</code>, and the window opens that one.
+See <a href="specialized/design/./dashboard.html#host-routes-and---agent-url">Host routes and <code>--agent-url</code></a> for what runs where.</p>
+<pre class="mermaid">flowchart LR
+    subgraph Mac[&quot;User's computer&quot;]
+        App[&quot;Torc Desktop&lt;br/&gt;(webview)&quot;] --&gt; Local[&quot;torc-dash&lt;br/&gt;(UI)&quot;]
+        Local --&gt;|&quot;host routes&quot;| Fwd[&quot;ssh -L&quot;]
+    end
+    subgraph Login[&quot;Login node&quot;]
+        Fwd --&gt; Dash[&quot;torc-dash&lt;br/&gt;(torc CLI, files, MCP)&quot;]
+    end
+    Local --&gt; Server[&quot;torc-server&quot;]
+    Dash --&gt; Server
+</pre>
+<p><code>check_split</code> runs first and refuses what cannot work: a private server, a blank URL (the two sides
+would each fall back to their own default), a loopback URL (a different machine on each side), and a
+server this computer cannot open a TCP connection to. There is no fallback that tunnels torc-server
+traffic through SSH: when the server is not reachable, running the dashboard on the login node is
+that fallback.</p>
+<p>Both processes belong to the session (<code>AppState::procs</code>): if either exits, the app stops the other
+and returns to the connect page. The server login goes to both, by stdin remotely and by environment
+locally. AI Chat settings are still pushed to the login node's torc-dash, where chat runs.</p>
 <h2 id="remote-mode"><a class="header" href="#remote-mode">Remote mode</a></h2>
 <p><code>ssh_command</code> runs the system <code>ssh</code> with:</p>
 <ul>
@@ -25509,8 +25618,9 @@ app handling keys or implementing SSH itself.</p>
 <li><strong>Process group.</strong> ssh (or local torc-dash) starts in its own process group. <code>kill_ssh</code> signals
 the whole group, so local helpers and anything torc-dash started locally stop too. It also drops
 pending askpass prompts.</li>
-<li><strong>Monitoring.</strong> <code>watch_connection</code> checks every two seconds whether ssh has exited. If it has, the
-window returns to the connect page with <code>#lost</code>, which shows a one-click <strong>Reconnect</strong>.</li>
+<li><strong>Monitoring.</strong> <code>watch_connection</code> checks every two seconds whether ssh (or, in split mode, either
+process) has exited. If it has, the window returns to the connect page with <code>#lost</code>, which shows a
+one-click <strong>Reconnect</strong>.</li>
 <li><strong>Quit.</strong> <code>RunEvent::Exit</code> runs <code>kill_ssh</code>; the remote watcher then stops torc-dash.</li>
 <li><strong>Timeout.</strong> Connecting fails after 180 seconds, generous enough for typing a password and an MFA
 code. The last few KB of ssh and torc-dash output are kept and shown on failure.</li>
@@ -25533,6 +25643,21 @@ where it runs.</li>
 <code>~/torc-desktop.db</code> on the login node or the app's data folder locally. Loopback-only, because a
 private server on a shared node must not be reachable by other users.</li>
 </ul>
+<h2 id="server-login"><a class="header" href="#server-login">Server login</a></h2>
+<p>The connect page can pass a torc-server user name and password (<code>ConnectArgs::login</code>), as an
+alternative to setting <code>TORC_USERNAME</code> and <code>TORC_PASSWORD</code> in the shell profile. Blank fields leave
+the profile's values in place.</p>
+<ul>
+<li><strong>Local mode</strong>: set in the environment of the local torc-dash, like the dashboard token.</li>
+<li><strong>Remote mode</strong>: written as the first two lines of ssh's stdin, which the app already holds open
+for the watcher. The remote script reads them (<code>read -r</code>, so they are taken verbatim) and exports
+the non-empty ones before the environment setup and torc-dash. They are never part of the ssh or
+remote command line, where other users on the login node could read them from <code>ps</code>.</li>
+</ul>
+<p>The connect page saves the user name with the connection but keeps the password only in its input:
+profiles live in <code>localStorage</code> as plain JSON, which is no place for a password. Storing it in the
+OS keychain would avoid retyping it, at the cost of a new dependency per platform; the shell profile
+already covers that need.</p>
 <h2 id="downloads-file-pickers-and-notifications"><a class="header" href="#downloads-file-pickers-and-notifications">Downloads, file pickers, and notifications</a></h2>
 <p>The window is created in <code>setup</code> (<code>"create": false</code> in <code>tauri.conf.json</code>) so it can have an
 <code>on_download</code> handler; without one, the webviews drop downloads. A download needs a destination

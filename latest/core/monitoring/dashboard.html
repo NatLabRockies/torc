@@ -249,6 +249,8 @@ torc-dash
       --no-token              Serve the API without a token (only behind an authenticating proxy)
   -a, --api-url &lt;API_URL&gt;     Torc server API URL [default: http://localhost:8080/torc-service/v1]
       --torc-bin &lt;PATH&gt;       Path to torc CLI binary [default: torc]
+      --agent-url &lt;URL&gt;       Another torc-dash that runs torc commands, file access, and AI chat
+                              for this one [env: TORC_DASH_AGENT_URL]
       --torc-server-bin       Path to torc-server binary [default: torc-server]
       --standalone            Auto-start torc-server alongside dashboard
       --server-port &lt;PORT&gt;    Server port in standalone mode (0 = auto-detect) [default: 0]
@@ -273,6 +275,33 @@ torc-dash
       --github-models-base-url     GitHub Models URL [default: https://models.inference.ai.azure.com]
       --github-models-model        GitHub Models model [default: gpt-4o] [env: GITHUB_MODELS_MODEL]
 </code></pre>
+<h3 id="running-the-ui-apart-from-the-torc-commands"><a class="header" href="#running-the-ui-apart-from-the-torc-commands">Running the UI Apart from the Torc Commands</a></h3>
+<p>By default one torc-dash does everything: it renders the UI, reads from torc-server, runs <code>torc</code>
+commands, and reads job files. On an HPC system that means running it on a login node and viewing it
+through an SSH tunnel, so every click crosses the tunnel.</p>
+<p>If your computer can reach torc-server directly, you can run a second torc-dash on your computer for
+the UI and keep the first one only for what needs the login node:</p>
+<pre><code class="language-bash"># On the login node
+torc-dash --socket /tmp/torc-dash-$USER.sock --api-url https://torc.example.org/torc-service/v1
+
+# On your computer: forward a port to that socket, then start the UI
+ssh -N -L 8091:/tmp/torc-dash-$USER.sock user@login.example.org &amp;
+torc-dash --api-url https://torc.example.org/torc-service/v1 --agent-url http://127.0.0.1:8091
+</code></pre>
+<p>The torc-dash on your computer renders pages and reads workflows, jobs, and events straight from
+torc-server. It forwards torc commands (create, submit, run, recover), job files and logs, resource
+databases, Slurm queries, downloads, and AI chat to the one on the login node.</p>
+<ul>
+<li>Both must use the <strong>same torc-server</strong> and the <strong>same torc version</strong>. The dashboard warns when
+they differ.</li>
+<li>Your computer needs the server login too (<code>TORC_PASSWORD</code>). The user name defaults to the one on
+the login node.</li>
+<li><code>--agent-url</code> cannot be combined with <code>--standalone</code>.</li>
+<li>If the other torc-dash listens on TCP instead of a socket, pass its token in
+<code>TORC_DASH_AGENT_TOKEN</code>.</li>
+</ul>
+<p><a href="./desktop.html">Torc Desktop</a> sets all of this up when you choose <strong>Run the dashboard on this
+computer</strong>.</p>
 <h2 id="features"><a class="header" href="#features">Features</a></h2>
 <p>The sidebar switches between tabs. Tabs that work on one workflow (Details, Graph, Events,
 Debugging, Resources) share a <strong>workflow picker</strong> in the top bar. Data refreshes automatically

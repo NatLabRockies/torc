@@ -214,6 +214,31 @@ SSH tunnel, and remembering to stop everything afterwards. The goals:</p>
 collects the target and calls the <code>connect</code> command in <code>src-tauri/src/main.rs</code>, which starts the
 session, waits for the dashboard, and navigates the window to it. From then on the window shows
 torc-dash's own UI.</p>
+<h2 id="dashboard-on-this-computer-split-mode"><a class="header" href="#dashboard-on-this-computer-split-mode">Dashboard on this computer (split mode)</a></h2>
+<p>With <strong>Run the dashboard on this computer</strong>, a remote session has two processes. ssh starts
+torc-dash on the login node exactly as in remote mode, but forwards it to a spare local port. Then
+the bundled torc-dash starts locally on the target's stable port with
+<code>--agent-url http://127.0.0.1:&lt;spare port&gt;</code> and the same <code>--api-url</code>, and the window opens that one.
+See <a href="./dashboard.html#host-routes-and---agent-url">Host routes and <code>--agent-url</code></a> for what runs where.</p>
+<pre class="mermaid">flowchart LR
+    subgraph Mac[&quot;User's computer&quot;]
+        App[&quot;Torc Desktop&lt;br/&gt;(webview)&quot;] --&gt; Local[&quot;torc-dash&lt;br/&gt;(UI)&quot;]
+        Local --&gt;|&quot;host routes&quot;| Fwd[&quot;ssh -L&quot;]
+    end
+    subgraph Login[&quot;Login node&quot;]
+        Fwd --&gt; Dash[&quot;torc-dash&lt;br/&gt;(torc CLI, files, MCP)&quot;]
+    end
+    Local --&gt; Server[&quot;torc-server&quot;]
+    Dash --&gt; Server
+</pre>
+<p><code>check_split</code> runs first and refuses what cannot work: a private server, a blank URL (the two sides
+would each fall back to their own default), a loopback URL (a different machine on each side), and a
+server this computer cannot open a TCP connection to. There is no fallback that tunnels torc-server
+traffic through SSH: when the server is not reachable, running the dashboard on the login node is
+that fallback.</p>
+<p>Both processes belong to the session (<code>AppState::procs</code>): if either exits, the app stops the other
+and returns to the connect page. The server login goes to both, by stdin remotely and by environment
+locally. AI Chat settings are still pushed to the login node's torc-dash, where chat runs.</p>
 <h2 id="remote-mode"><a class="header" href="#remote-mode">Remote mode</a></h2>
 <p><code>ssh_command</code> runs the system <code>ssh</code> with:</p>
 <ul>
@@ -271,8 +296,9 @@ app handling keys or implementing SSH itself.</p>
 <li><strong>Process group.</strong> ssh (or local torc-dash) starts in its own process group. <code>kill_ssh</code> signals
 the whole group, so local helpers and anything torc-dash started locally stop too. It also drops
 pending askpass prompts.</li>
-<li><strong>Monitoring.</strong> <code>watch_connection</code> checks every two seconds whether ssh has exited. If it has, the
-window returns to the connect page with <code>#lost</code>, which shows a one-click <strong>Reconnect</strong>.</li>
+<li><strong>Monitoring.</strong> <code>watch_connection</code> checks every two seconds whether ssh (or, in split mode, either
+process) has exited. If it has, the window returns to the connect page with <code>#lost</code>, which shows a
+one-click <strong>Reconnect</strong>.</li>
 <li><strong>Quit.</strong> <code>RunEvent::Exit</code> runs <code>kill_ssh</code>; the remote watcher then stops torc-dash.</li>
 <li><strong>Timeout.</strong> Connecting fails after 180 seconds, generous enough for typing a password and an MFA
 code. The last few KB of ssh and torc-dash output are kept and shown on failure.</li>
@@ -295,6 +321,21 @@ where it runs.</li>
 <code>~/torc-desktop.db</code> on the login node or the app's data folder locally. Loopback-only, because a
 private server on a shared node must not be reachable by other users.</li>
 </ul>
+<h2 id="server-login"><a class="header" href="#server-login">Server login</a></h2>
+<p>The connect page can pass a torc-server user name and password (<code>ConnectArgs::login</code>), as an
+alternative to setting <code>TORC_USERNAME</code> and <code>TORC_PASSWORD</code> in the shell profile. Blank fields leave
+the profile's values in place.</p>
+<ul>
+<li><strong>Local mode</strong>: set in the environment of the local torc-dash, like the dashboard token.</li>
+<li><strong>Remote mode</strong>: written as the first two lines of ssh's stdin, which the app already holds open
+for the watcher. The remote script reads them (<code>read -r</code>, so they are taken verbatim) and exports
+the non-empty ones before the environment setup and torc-dash. They are never part of the ssh or
+remote command line, where other users on the login node could read them from <code>ps</code>.</li>
+</ul>
+<p>The connect page saves the user name with the connection but keeps the password only in its input:
+profiles live in <code>localStorage</code> as plain JSON, which is no place for a password. Storing it in the
+OS keychain would avoid retyping it, at the cost of a new dependency per platform; the shell profile
+already covers that need.</p>
 <h2 id="downloads-file-pickers-and-notifications"><a class="header" href="#downloads-file-pickers-and-notifications">Downloads, file pickers, and notifications</a></h2>
 <p>The window is created in <code>setup</code> (<code>"create": false</code> in <code>tauri.conf.json</code>) so it can have an
 <code>on_download</code> handler; without one, the webviews drop downloads. A download needs a destination

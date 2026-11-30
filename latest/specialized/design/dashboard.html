@@ -253,6 +253,34 @@ Torc Desktop parses this line to learn the port in local mode.</li>
 <tr><td>Info</td><td><code>/api/version</code>, <code>/api/user</code></td><td>torc-dash itself</td></tr>
 </tbody></table>
 </div>
+<h3 id="host-routes-and---agent-url"><a class="header" href="#host-routes-and---agent-url">Host routes and <code>--agent-url</code></a></h3>
+<p>Everything under <code>/api/cli/</code>, <code>/api/download/</code>, and <code>/api/chat</code> is a <strong>host route</strong>: it needs the
+machine that has the <code>torc</code> CLI, the job files, Slurm, and the MCP server. The UI modules never call
+those handlers directly. They go through <code>ui::kit::host</code>, which sends a request to the host routes'
+router in-process.</p>
+<p>That router has one middleware, <code>forward_to_agent</code>. Without <code>--agent-url</code> it runs the handler. With
+it, it sends the request to the same path on another torc-dash (the agent, normally on a login node
+behind an SSH forward) and streams the reply back, so <code>run-stream</code> and chat keep working as event
+streams. Requests the browser makes to these routes directly (downloads) take the same path. An
+unreachable agent answers <code>502</code> with an error the UI shows.</p>
+<p>This splits torc-dash along the line that matters for latency: rendering and torc-server reads,
+which are most interactions, run next to the user, while only the operations tied to the login node
+cross the SSH tunnel. Because local and forwarded calls use the same routes, single-process mode
+exercises the same code paths that split mode depends on.</p>
+<p>Details:</p>
+<ul>
+<li><strong>Same server.</strong> The agent runs <code>torc</code> against its own <code>--api-url</code>. <code>/api/version</code> compares both
+URLs and both versions and reports a difference, which the UI shows as a warning.</li>
+<li><strong>User name.</strong> The torc commands run as the agent's user, so at startup torc-dash asks the agent's
+<code>/api/user</code> and uses that name for workflow filters and the server login, unless <code>TORC_USERNAME</code>
+is set.</li>
+<li><strong>Not forwarded.</strong> <code>/api/version</code>, <code>/api/user</code>, <code>/api/workflow-schema</code>, and the managed-server
+routes describe this process. The spec editor's live validation also runs here, so checks that
+read files next to the spec (such as <code>parameters_file</code>) see this computer's files; <code>torc create</code>
+on the agent is authoritative.</li>
+<li><strong>Same-origin checks</strong> for chat happen in the UI route, before the request loses the browser's
+headers.</li>
+</ul>
 <h3 id="torc-server-authentication"><a class="header" href="#torc-server-authentication">torc-server authentication</a></h3>
 <p>If torc-server requires a login, torc-dash reads <code>TORC_PASSWORD</code> (and <code>TORC_USERNAME</code>, defaulting to
 <code>USER</code>) at startup, exactly as the CLI does, and adds HTTP basic auth to its requests to

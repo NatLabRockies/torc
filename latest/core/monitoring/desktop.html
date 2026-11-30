@@ -225,14 +225,34 @@ resolve against your home directory. Default: your home directory.</li>
 <p>Opens an SSH session to a login node, starts <code>torc-dash</code> there on a private UNIX socket, and
 forwards it to the app. Nothing listens on a network port on the login node.</p>
 <ul>
-<li><strong>Login node</strong>: <code>user@host</code>, or a host alias from <code>~/.ssh/config</code>. The app uses your system <code>ssh</code>
+<li>
+<p><strong>Login node</strong>: <code>user@host</code>, or a host alias from <code>~/.ssh/config</code>. The app uses your system <code>ssh</code>
 (OpenSSH 8.4 or later; included in macOS, Linux, and Windows 10+), so <code>~/.ssh/config</code>,
 <code>ProxyJump</code>, keys, and Kerberos work as usual. Password, MFA, and host-key prompts appear in the
-app.</li>
-<li><strong>Environment setup</strong> (optional): a command that runs first, such as <code>module load torc</code>. Use it to
-put <code>torc-dash</code> on the <code>PATH</code>.</li>
-<li><strong>Working directory</strong> (optional): where workflows run and write output, such as <code>/scratch/$USER</code>.
-Shell syntax (<code>~</code>, <code>$VARS</code>) works. Default: your home directory.</li>
+app.</p>
+</li>
+<li>
+<p><strong>Environment setup</strong> (optional): a command that runs first, such as <code>module load torc</code>. Use it to
+put <code>torc-dash</code> on the <code>PATH</code>.</p>
+</li>
+<li>
+<p><strong>Working directory</strong> (optional): where workflows run and write output, such as <code>/scratch/$USER</code>.
+Shell syntax (<code>~</code>, <code>$VARS</code>) works. Default: your home directory.</p>
+</li>
+<li>
+<p><strong>Dashboard</strong>: where the dashboard itself runs.</p>
+<ul>
+<li><strong>Run the dashboard on the login node</strong> (default): everything runs there and the app shows it
+through the SSH session. Works whenever SSH does.</li>
+<li><strong>Run the dashboard on this computer</strong>: the bundled <code>torc-dash</code> runs here and talks to
+torc-server directly, which makes browsing workflows and jobs more responsive. Torc commands,
+job files and logs, and AI chat still run on the login node. This needs a shared torc-server URL
+that this computer can reach (not a private server, and not <code>localhost</code>), the same torc version
+on the login node as the app, and the server login on this computer as well (see
+<a href="#torc-server">Torc server</a>). If this computer cannot reach the server, the app says so; use the
+login node option instead.</li>
+</ul>
+</li>
 </ul>
 <p>The remote command runs under <code>bash -l</code>, so your login profile (<code>~/.bash_profile</code>) is read.
 <code>torc-dash</code> must be installed on the login node; see
@@ -250,10 +270,17 @@ set, it uses <code>http://localhost:8080/torc-service/v1</code>. A URL entered h
 database is <code>~/torc-desktop.db</code> on the login node, or in the app's data folder locally
 (<code>~/Library/Application Support/com.github.natlabrockies.torc-desktop/torc.db</code> on macOS).</li>
 </ul>
-<p>If the shared server requires a login, set <code>TORC_PASSWORD</code> (and <code>TORC_USERNAME</code> if it differs from
-<code>USER</code>) where torc-dash runs: in <code>~/.bash_profile</code> on the login node, or in your login-shell profile
-locally (<code>~/.zprofile</code> for zsh; <code>~/.zshrc</code> is not read). See
+<p>If the shared server requires a login, the recommended way is to set <code>TORC_PASSWORD</code> (and
+<code>TORC_USERNAME</code> if it differs from <code>USER</code>) where torc-dash runs: in <code>~/.bash_profile</code> on the login
+node, or in your login-shell profile locally (<code>~/.zprofile</code> for zsh; <code>~/.zshrc</code> is not read). The
+<code>torc</code> commands you run in a terminal then use the same login. See
 <a href="../how-to/set-up-authentication.html">Set Up Authentication</a>.</p>
+<p>When the dashboard runs on this computer for a remote login node, both sides need the login: set it
+in both profiles, or enter it in <strong>Server login</strong>, which applies to both.</p>
+<p>Alternatively, open <strong>Server login</strong> under the shared server URL and enter a user name, a password,
+or both. They override the profile's <code>TORC_USERNAME</code> and <code>TORC_PASSWORD</code> for the dashboard and the
+commands it runs, for that session only. The user name is saved with the connection; the password is
+never saved, so you enter it each time you connect.</p>
 <p>The app remembers the form between launches.</p>
 <h3 id="saved-connections"><a class="header" href="#saved-connections">Saved connections</a></h3>
 <p>To switch between several clusters or servers, name the current form under <strong>Save as</strong> and click
