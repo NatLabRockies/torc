@@ -67,6 +67,7 @@ async-trait = "0.1.24"
 async-stream = "0.3"
 axum = { version = "0.8", features = ["tokio", "http1", "http2"] }
 tower = "0.5"
+tower-http = { version = "0.6", features = ["compression-gzip"] }
 mime_guess = "2.0"
 hyper = { version = "1", features = ["full"] }
 http-body = "1"
@@ -283,6 +284,7 @@ dash = [
     "config",
     "dep:axum",
     "dep:tower",
+    "dep:tower-http",
     "dep:mime_guess",
     "dep:uuid",
     "dep:hyper-util",
@@ -401,6 +403,7 @@ tempfile = { version = "3", optional = true }
 # Dashboard dependencies (optional)
 axum = { workspace = true, optional = true }
 tower = { workspace = true, optional = true }
+tower-http = { workspace = true, optional = true }
 mime_guess = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }

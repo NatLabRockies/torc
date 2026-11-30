@@ -781,14 +781,10 @@ impl SortKey {
             (SortKey::None, _) => Greater,
             (_, SortKey::None) => Less,
             (SortKey::Num(a), SortKey::Num(b)) => a.partial_cmp(b).unwrap_or(Equal),
-            (a, b) => natural_cmp(&a.text(), &b.text()),
-        }
-    }
-    fn text(&self) -> String {
-        match self {
-            SortKey::Num(n) => n.to_string(),
-            SortKey::Text(s) => s.clone(),
-            SortKey::None => String::new(),
+            (SortKey::Text(a), SortKey::Text(b)) => natural_cmp(a, b),
+            // A column mixing numbers and text: compare as text.
+            (SortKey::Num(n), SortKey::Text(t)) => natural_cmp(&n.to_string(), t),
+            (SortKey::Text(t), SortKey::Num(n)) => natural_cmp(t, &n.to_string()),
         }
     }
 }
@@ -802,16 +798,31 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
             (None, _) => return std::cmp::Ordering::Less,
             (_, None) => return std::cmp::Ordering::Greater,
             (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
-                let take = |it: &mut std::iter::Peekable<std::str::Chars>| {
-                    let mut s = String::new();
-                    while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
-                        s.push(c);
+                // Compare the two digit runs as numbers of any length, without allocating:
+                // skip leading zeros, then the longer run is larger, else the first
+                // differing digit decides.
+                let skip = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                    while it.peek() == Some(&'0') {
                         it.next();
                     }
-                    s.trim_start_matches('0').to_string()
                 };
-                let (na, nb) = (take(&mut a), take(&mut b));
-                let o = na.len().cmp(&nb.len()).then(na.cmp(&nb));
+                skip(&mut a);
+                skip(&mut b);
+                let mut o = std::cmp::Ordering::Equal;
+                loop {
+                    let x = a.peek().copied().filter(char::is_ascii_digit);
+                    let y = b.peek().copied().filter(char::is_ascii_digit);
+                    match (x, y) {
+                        (None, None) => break,
+                        (None, _) => return std::cmp::Ordering::Less,
+                        (_, None) => return std::cmp::Ordering::Greater,
+                        (Some(x), Some(y)) => {
+                            o = o.then(x.cmp(&y));
+                            a.next();
+                            b.next();
+                        }
+                    }
+                }
                 if o.is_ne() {
                     return o;
                 }
@@ -1143,6 +1154,10 @@ mod tests {
         assert!(natural_cmp("job2", "job10").is_lt());
         assert!(natural_cmp("Job1", "job1").is_eq());
         assert!(natural_cmp("a", "b").is_lt());
+        assert!(natural_cmp("job007", "job7").is_eq());
+        assert!(natural_cmp("job9", "job10a").is_lt());
+        assert!(natural_cmp("x12", "x13").is_lt());
+        assert!(natural_cmp("x100y", "x99z").is_gt());
     }
 
     #[test]

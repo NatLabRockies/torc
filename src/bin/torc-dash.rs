@@ -993,6 +993,7 @@ async fn main() -> Result<()> {
             state.clone(),
             guard_requests,
         ))
+        .layer(tower_http::compression::CompressionLayer::new().compress_when(WholeResponses))
         .with_state(state.clone());
 
     // Stop the managed torc-server when we are told to exit, so it does not outlive us.
@@ -1106,16 +1107,56 @@ impl Drop for KillOnDrop {
     }
 }
 
+/// Which responses to gzip: those sent whole (their size is known up front), above 1 KB, and
+/// not images. Streams (run output, chat, live tails) are left alone, so their events are not
+/// held back in a compression buffer.
+#[derive(Clone)]
+struct WholeResponses;
+
+impl tower_http::compression::Predicate for WholeResponses {
+    fn should_compress<B: axum::body::HttpBody>(&self, response: &axum::http::Response<B>) -> bool {
+        let image = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|t| t.as_bytes().starts_with(b"image/"));
+        !image
+            && response
+                .body()
+                .size_hint()
+                .exact()
+                .is_some_and(|n| n > 1024)
+    }
+}
+
 // ============== Static File Handlers ==============
 
 /// Static assets: the UI's script and styles (torc-dash/static/ui/) and images.
-async fn static_handler(Path(path): Path<String>) -> impl IntoResponse {
+///
+/// URLs carry no version, so the browser revalidates each file (`no-cache`) against an ETag of
+/// its content and gets an empty 304 unless a new torc-dash changed it.
+async fn static_handler(Path(path): Path<String>, headers: HeaderMap) -> impl IntoResponse {
     let path = path.trim_start_matches('/');
 
     match Assets::get(path) {
         Some(content) => {
+            let hash = content.metadata.sha256_hash();
+            let etag = format!(
+                "\"{}\"",
+                hash.iter().map(|b| format!("{b:02x}")).collect::<String>()
+            );
+            let cache = [
+                (header::ETAG, etag.as_str()),
+                (header::CACHE_CONTROL, "no-cache"),
+            ];
+            if headers
+                .get(header::IF_NONE_MATCH)
+                .is_some_and(|v| v.as_bytes() == etag.as_bytes())
+            {
+                return (StatusCode::NOT_MODIFIED, cache).into_response();
+            }
             let mime = mime_guess::from_path(path).first_or_octet_stream();
             (
+                cache,
                 [(header::CONTENT_TYPE, mime.as_ref())],
                 content.data.into_owned(),
             )
