@@ -19,9 +19,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
 use axum::{
-    Form, Json, Router,
+    Form, Router,
     extract::{Query, State},
-    http::{HeaderMap, header},
+    http::{HeaderMap, Method, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -251,7 +251,7 @@ fn valid_id(id: &str) -> bool {
 }
 
 async fn available(st: &Arc<AppState>) -> (bool, Option<String>) {
-    let v: Value = kit::json_of(crate::chat_status_handler(State(st.clone())).await)
+    let v: Value = kit::host_get(st, "/api/chat/status")
         .await
         .unwrap_or_default();
     (
@@ -552,15 +552,14 @@ async fn send(
 
 /// Run `chat_handler` and fold its events into the conversation.
 async fn run(st: Arc<AppState>, e: Arc<Entry>, headers: HeaderMap, body: Value) {
-    let resp = match serde_json::from_value(body) {
-        Ok(req) => crate::chat_handler(State(st), headers, Json(req))
-            .await
-            .into_response(),
-        Err(err) => {
-            e.conv.lock().unwrap().note(format!("Error: {err}"), true);
-            return finish(&e, false);
-        }
-    };
+    // The browser's headers stop here (the host route may run on another torc-dash), so check
+    // them here.
+    if crate::validate_same_origin(&headers).is_err() {
+        let message = "Error: Cross-origin requests are not allowed".to_string();
+        e.conv.lock().unwrap().note(message, true);
+        return finish(&e, false);
+    }
+    let resp = kit::host_response(&st, Method::POST, "/api/chat", Some(&body)).await;
     let status = resp.status();
     if !status.is_success() {
         let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
@@ -1009,13 +1008,10 @@ async fn configure(
             &fields.auth_header
         });
     }
-    let req = match serde_json::from_value(body) {
-        Ok(r) => r,
-        Err(e) => return setup_error(&st, p, &provider, &e.to_string()).await,
-    };
-    let resp = crate::configure_chat_handler(State(st.clone()), headers.clone(), Json(req))
-        .await
-        .into_response();
+    if crate::validate_same_origin(&headers).is_err() {
+        return setup_error(&st, p, &provider, "Cross-origin requests are not allowed").await;
+    }
+    let resp = kit::host_response(&st, Method::POST, "/api/chat/configure", Some(&body)).await;
     if !resp.status().is_success() {
         let status = resp.status();
         let text = axum::body::to_bytes(resp.into_body(), 1 << 16)

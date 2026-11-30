@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::{Json, Router, extract::State, routing::post};
+use axum::{Router, extract::State, routing::post};
 use maud::{Markup, html};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
@@ -118,13 +118,8 @@ async fn scan(st: &AppState, g: &G, r: &Res) -> Scan {
         if dir.is_empty() { DEFAULT_DIR } else { dir },
         sub.as_deref(),
     );
-    let resp: Result<Value, String> = kit::json_of(
-        crate::cli_list_resource_dbs_handler(Json(crate::ListResourceDbsRequest {
-            base_dir: dir.clone(),
-        }))
-        .await,
-    )
-    .await;
+    let resp: Result<Value, String> =
+        kit::host(st, "/api/cli/list-resource-dbs", json!({ "base_dir": dir })).await;
     let all = resp.and_then(|v| {
         if v.get("success").and_then(Value::as_bool) == Some(true) {
             serde_json::from_value::<Vec<Db>>(v["databases"].clone()).map_err(|e| e.to_string())
@@ -309,9 +304,9 @@ async fn plots(State(st): State<Arc<AppState>>, Sig(sig): Sig<Value>) -> Ui {
         return Ui::new();
     }
     let paths: Vec<&str> = s.selected.iter().map(|d| d.path.as_str()).collect();
-    let resp: Result<Value, String> = kit::call(
+    let resp: Result<Value, String> = kit::host(
         &st,
-        crate::cli_plot_resources_handler,
+        "/api/cli/plot-resources",
         json!({ "db_paths": paths, "prefix": "resource_plot" }),
     )
     .await;
@@ -499,7 +494,7 @@ struct Node {
     newest: f64,
 }
 
-async fn read_node(db: &Db, r: &Res) -> Node {
+async fn read_node(st: &AppState, db: &Db, r: &Res) -> Node {
     let dk = hash(&db.path);
     let jobs: Vec<i64> = r
         .jobs
@@ -512,14 +507,13 @@ async fn read_node(db: &Db, r: &Res) -> Node {
         .collect();
     // Re-read the whole window each poll; the server anchors it on the newest sample.
     // ponytail: no incremental merge; add `since` cursors if large windows get slow.
-    let req = crate::ResourceSamplesRequest {
-        db_path: db.path.clone(),
-        since: 0,
-        jobs: jobs.iter().map(|id| (*id, 0)).collect(),
-        window: r.win,
-    };
-    let resp: Result<Value, String> =
-        kit::json_of(crate::cli_resource_samples_handler(Json(req)).await).await;
+    let req = json!({
+        "db_path": db.path,
+        "since": 0,
+        "jobs": jobs.iter().map(|id| (*id, 0)).collect::<Vec<_>>(),
+        "window": r.win,
+    });
+    let resp: Result<Value, String> = kit::host(st, "/api/cli/resource-samples", req).await;
     let mut node = Node {
         db: db.clone(),
         system: Samples::default(),
@@ -562,8 +556,8 @@ async fn read_node(db: &Db, r: &Res) -> Node {
     node
 }
 
-async fn live_view(_st: &Arc<AppState>, s: &Scan, r: &Res) -> Markup {
-    let nodes = futures::future::join_all(s.selected.iter().map(|d| read_node(d, r))).await;
+async fn live_view(st: &Arc<AppState>, s: &Scan, r: &Res) -> Markup {
+    let nodes = futures::future::join_all(s.selected.iter().map(|d| read_node(st, d, r))).await;
     let has_data = nodes.iter().any(|n| {
         !n.system.timestamp.is_empty() || n.jobs.iter().any(|(_, s)| !s.timestamp.is_empty())
     });

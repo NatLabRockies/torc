@@ -76,6 +76,38 @@ Routes are grouped by what backs them. The full list is the `Router::new()` bloc
 | AI chat   | `/api/chat`, `/api/chat/status`, `/api/chat/configure`     | LLM provider + MCP          |
 | Info      | `/api/version`, `/api/user`                                | torc-dash itself            |
 
+### Host routes and `--agent-url`
+
+Everything under `/api/cli/`, `/api/download/`, and `/api/chat` is a **host route**: it needs the
+machine that has the `torc` CLI, the job files, Slurm, and the MCP server. The UI modules never call
+those handlers directly. They go through `ui::kit::host`, which sends a request to the host routes'
+router in-process.
+
+That router has one middleware, `forward_to_agent`. Without `--agent-url` it runs the handler. With
+it, it sends the request to the same path on another torc-dash (the agent, normally on a login node
+behind an SSH forward) and streams the reply back, so `run-stream` and chat keep working as event
+streams. Requests the browser makes to these routes directly (downloads) take the same path. An
+unreachable agent answers `502` with an error the UI shows.
+
+This splits torc-dash along the line that matters for latency: rendering and torc-server reads,
+which are most interactions, run next to the user, while only the operations tied to the login node
+cross the SSH tunnel. Because local and forwarded calls use the same routes, single-process mode
+exercises the same code paths that split mode depends on.
+
+Details:
+
+- **Same server.** The agent runs `torc` against its own `--api-url`. `/api/version` compares both
+  URLs and both versions and reports a difference, which the UI shows as a warning.
+- **User name.** The torc commands run as the agent's user, so at startup torc-dash asks the agent's
+  `/api/user` and uses that name for workflow filters and the server login, unless `TORC_USERNAME`
+  is set.
+- **Not forwarded.** `/api/version`, `/api/user`, `/api/workflow-schema`, and the managed-server
+  routes describe this process. The spec editor's live validation also runs here, so checks that
+  read files next to the spec (such as `parameters_file`) see this computer's files; `torc create`
+  on the agent is authoritative.
+- **Same-origin checks** for chat happen in the UI route, before the request loses the browser's
+  headers.
+
 ### torc-server authentication
 
 If torc-server requires a login, torc-dash reads `TORC_PASSWORD` (and `TORC_USERNAME`, defaulting to

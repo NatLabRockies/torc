@@ -919,7 +919,7 @@ fn suggest_name(text: &str, format: &str) -> String {
     format!("{name}.{format}")
 }
 
-async fn open_path(Sig(s): Sig<Sigs>) -> Ui {
+async fn open_path(State(st): State<Arc<AppState>>, Sig(s): Sig<Sigs>) -> Ui {
     let d = s.editor;
     let path = d.path_input.trim().to_string();
     if path.is_empty() {
@@ -933,11 +933,9 @@ async fn open_path(Sig(s): Sig<Sigs>) -> Ui {
         error: Option<String>,
         exists: bool,
     }
-    let r: Res = kit::json_of(
-        crate::cli_read_file_handler(Json(crate::ReadFileRequest { path: path.clone() })).await,
-    )
-    .await
-    .unwrap_or_default();
+    let r: Res = kit::host(&st, "/api/cli/read-file", json!({ "path": path }))
+        .await
+        .unwrap_or_default();
     if !r.exists {
         return Ui::new().err(format!("{path} does not exist"));
     }
@@ -962,24 +960,25 @@ struct WriteRes {
     exists: bool,
 }
 
-async fn write(path: &str, content: &str, overwrite: bool) -> WriteRes {
-    kit::json_of(
-        crate::cli_write_file_handler(Json(crate::WriteFileRequest {
-            path: path.to_string(),
-            content: content.to_string(),
-            overwrite,
-        }))
-        .await,
+async fn write(st: &AppState, path: &str, content: &str, overwrite: bool) -> WriteRes {
+    kit::host(
+        st,
+        "/api/cli/write-file",
+        json!({ "path": path, "content": content, "overwrite": overwrite }),
     )
     .await
     .unwrap_or_default()
 }
 
 /// Save to the path in the dialog; asks before replacing an existing file.
-async fn save_path(Query(q): Query<Overwrite>, Sig(s): Sig<Sigs>) -> Ui {
+async fn save_path(
+    State(st): State<Arc<AppState>>,
+    Query(q): Query<Overwrite>,
+    Sig(s): Sig<Sigs>,
+) -> Ui {
     let d = s.editor;
     let path = d.path_input.trim().to_string();
-    let r = write(&path, &d.text, q.overwrite).await;
+    let r = write(&st, &path, &d.text, q.overwrite).await;
     if !r.success && r.exists && !q.overwrite {
         return Ui::new().modal(modal_in("editor-overwrite-dlg",
             &format!("Replace {path}?"),
@@ -1007,12 +1006,12 @@ fn saved(r: WriteRes, path: &str, text: &str) -> Ui {
 }
 
 /// Save to the file the text came from, or ask where.
-async fn save(Sig(s): Sig<Sigs>) -> Ui {
+async fn save(State(st): State<Arc<AppState>>, Sig(s): Sig<Sigs>) -> Ui {
     let d = &s.editor;
     if d.path.is_empty() {
         return dialog(false, d);
     }
-    let r = write(&d.path, &d.text, true).await;
+    let r = write(&st, &d.path, &d.text, true).await;
     saved(r, &d.path, &d.text)
 }
 
@@ -1042,7 +1041,7 @@ async fn create_workflow(State(st): State<Arc<AppState>>, Sig(s): Sig<Sigs>) -> 
     if d.text.trim().is_empty() {
         return Ui::new();
     }
-    let r = kit::call(&st, crate::cli_create_handler, body(&d))
+    let r = kit::host(&st, "/api/cli/create", body(&d))
         .await
         .and_then(kit::cli_result);
     match r {

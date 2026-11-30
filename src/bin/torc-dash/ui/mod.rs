@@ -95,7 +95,7 @@ async fn meta_handler(State(st): State<Arc<AppState>>) -> Ui {
     let mismatch = s("version_mismatch");
     let ui = Ui::new().patch(html! {
         div #meta.meta {
-            span title="User" { (icon("user", 12)) " " (torc::get_username()) }
+            span title="User" { (icon("user", 12)) " " (crate::username()) }
             span.warn[mismatch.is_some()] title=(mismatch.clone().unwrap_or_else(|| "Version".into())) {
                 @if mismatch.is_some() { "⚠ " }
                 "v" (version)

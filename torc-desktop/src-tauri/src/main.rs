@@ -29,7 +29,9 @@ const ASKPASS_TOKEN: &str = "TORC_DESKTOP_ASKPASS_TOKEN";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(180);
 
 struct AppState {
-    ssh: Mutex<Option<Child>>,
+    /// The session's processes: ssh, or the local torc-dash, or both when the dashboard runs
+    /// here and uses the login node's torc-dash for torc commands. Empty when disconnected.
+    procs: Mutex<Vec<Child>>,
     /// The local connect page, to return to on disconnect.
     home_url: OnceLock<Url>,
     askpass_addr: String,
@@ -58,6 +60,10 @@ struct ConnectArgs {
     workdir: String,
     /// Login for a shared torc-server (TORC_USERNAME / TORC_PASSWORD). Blank: whatever the
     /// shell profile where torc-dash runs sets.
+    /// With "ssh": run the dashboard on this computer, and use the login node's torc-dash only
+    /// for torc commands, files, and AI chat (torc-dash --agent-url).
+    #[serde(default)]
+    split: bool,
     #[serde(default)]
     username: String,
     #[serde(default)]
@@ -107,7 +113,7 @@ fn main() {
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind askpass listener");
     let state = AppState {
-        ssh: Mutex::new(None),
+        procs: Mutex::new(Vec::new()),
         home_url: OnceLock::new(),
         askpass_addr: listener.local_addr().unwrap().to_string(),
         askpass_token: random_hex(),
@@ -202,13 +208,13 @@ fn watch_connection(app: AppHandle) {
         loop {
             std::thread::sleep(Duration::from_secs(2));
             let state = app.state::<AppState>();
-            let mut ssh = state.ssh.lock().unwrap();
-            let Some(child) = ssh.as_mut() else {
+            let mut procs = state.procs.lock().unwrap();
+            if procs.is_empty() {
                 return; // disconnected on purpose
-            };
-            if !matches!(child.try_wait(), Ok(None)) {
-                drop(ssh);
-                kill_ssh(&state); // reap it and stop anything it left behind
+            }
+            if procs.iter_mut().any(|c| !matches!(c.try_wait(), Ok(None))) {
+                drop(procs);
+                kill_ssh(&state); // reap it and stop the rest of the session
                 go_home(&app, true);
                 return;
             }
@@ -335,37 +341,115 @@ fn show_error(app: &AppHandle, message: &str) {
         .show(|_| {});
 }
 
-/// Starts torc-dash (over SSH or locally) and waits until it answers on a local port.
+/// Starts torc-dash (over SSH, locally, or both) and waits until it answers on a local port.
 /// Returns the dashboard URL.
 fn start_tunnel(app: &AppHandle, args: &ConnectArgs) -> Result<String, String> {
     let state = app.state::<AppState>();
     kill_ssh(&state);
 
     let local = args.mode == "local";
-    let port = local_port(if local { "local" } else { args.host.trim() })?;
-    // A local torc-dash listens on TCP, where it requires a token; over SSH it uses a private
-    // UNIX socket and needs none. Passed by environment so other users cannot read it from ps.
-    let token = local.then(random_hex);
+    let split = !local && args.split;
+    if split {
+        check_split(args)?;
+    }
     let login = args.login()?;
-    let (mut cmd, what) = if let Some(token) = &token {
-        let mut cmd = local_command(app, args, port)?;
-        cmd.env("TORC_DASH_TOKEN", token);
-        cmd.envs(login.iter().copied());
-        // Have the bundled torc-dash run the bundled tools, not whatever PATH finds.
-        for (var, name) in [
-            ("TORC_BIN", "torc"),
-            ("TORC_SERVER_BIN", "torc-server"),
-            ("TORC_MCP_SERVER_BIN", "torc-mcp-server"),
-        ] {
-            if let Some(path) = bundled(name) {
-                cmd.env(var, path);
-            }
+    let port = local_port(if local { "local" } else { args.host.trim() })?;
+    let mut agent_url = None;
+    if !local {
+        // The dashboard keeps the target's stable port; when it runs here, the forward to the
+        // login node's torc-dash takes any free one. ssh fails (ExitOnForwardFailure) rather
+        // than moving if its port gets taken.
+        let forward = if split { free_port()? } else { port };
+        // The remote script reads these two lines before starting torc-dash. Sent on stdin, not
+        // in the command, so other users on the login node cannot read them from ps.
+        let value = |var| login.iter().find(|(k, _)| *k == var).map_or("", |(_, v)| v);
+        let lines = (!login.is_empty())
+            .then(|| format!("{}\n{}\n", value("TORC_USERNAME"), value("TORC_PASSWORD")));
+        let cmd = ssh_command(&state, args, forward)?;
+        run_until_ready(&state, cmd, "ssh", lines.as_deref(), Some(forward))?;
+        if let Err(e) = push_chat_settings(forward) {
+            // Not fatal: the AI Chat tab then shows its setup form.
+            eprintln!("Could not send AI Chat settings to torc-dash: {e}");
         }
-        (cmd, "torc-dash")
-    } else {
-        // ssh fails (ExitOnForwardFailure) rather than moving if this port gets taken.
-        (ssh_command(&state, args, port)?, "ssh")
-    };
+        if !split {
+            // Over SSH torc-dash uses a private UNIX socket and needs no token.
+            return Ok(format!("http://127.0.0.1:{port}/"));
+        }
+        agent_url = Some(format!("http://127.0.0.1:{forward}"));
+    }
+
+    // A local torc-dash listens on TCP, where it requires a token. Passed by environment so
+    // other users cannot read it from ps.
+    let token = random_hex();
+    let mut cmd = local_command(app, args, port, agent_url.as_deref())?;
+    cmd.env("TORC_DASH_TOKEN", &token);
+    cmd.envs(login.iter().copied());
+    // Have the bundled torc-dash run the bundled tools, not whatever PATH finds.
+    for (var, name) in [
+        ("TORC_BIN", "torc"),
+        ("TORC_SERVER_BIN", "torc-server"),
+        ("TORC_MCP_SERVER_BIN", "torc-mcp-server"),
+    ] {
+        if let Some(path) = bundled(name) {
+            cmd.env(var, path);
+        }
+    }
+    // torc-dash reports the port it bound (the same one, barring a race).
+    let port = run_until_ready(&state, cmd, "torc-dash", None, None)?;
+    Ok(format!("http://127.0.0.1:{port}/?token={token}"))
+}
+
+/// Running the dashboard here with the login node's torc-dash for torc commands needs one
+/// torc-server that both can reach under the same URL.
+fn check_split(args: &ConnectArgs) -> Result<(), String> {
+    use std::net::ToSocketAddrs;
+    const ELSE: &str = "Choose \"Run the dashboard on the login node\" instead.";
+    if args.standalone {
+        return Err(format!(
+            "A private torc-server runs on the login node, out of this computer's reach. {ELSE}"
+        ));
+    }
+    let url = args.server_url.trim();
+    if url.is_empty() {
+        return Err("Enter the torc-server URL to run the dashboard on this computer.".into());
+    }
+    let parsed = Url::parse(url).map_err(|e| format!("Bad torc-server URL {url}: {e}"))?;
+    let host = parsed.host_str().unwrap_or_default();
+    let loopback = host == "localhost"
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if loopback {
+        return Err(format!(
+            "{url} names a different machine here than on the login node. Use the server's \
+             host name. {ELSE}"
+        ));
+    }
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    let reached = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| e.to_string())
+        .and_then(|mut addrs| {
+            addrs
+                .find_map(|a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).ok())
+                .ok_or_else(|| "no answer".to_string())
+        });
+    reached
+        .map(drop)
+        .map_err(|e| format!("This computer cannot reach {url} ({e}). {ELSE}"))
+}
+
+/// Starts `cmd` as part of the session and waits until a dashboard answers on `port`, or on
+/// the port torc-dash reports when `port` is None. `stdin_lines` are written to its stdin, which
+/// stays open. On failure the whole session is stopped. Returns the port.
+fn run_until_ready(
+    state: &AppState,
+    mut cmd: Command,
+    what: &str,
+    stdin_lines: Option<&str>,
+    port: Option<u16>,
+) -> Result<u16, String> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     {
@@ -383,18 +467,6 @@ fn start_tunnel(app: &AppHandle, args: &ConnectArgs) -> Result<String, String> {
         .spawn()
         .map_err(|e| format!("Failed to run {what}: {e}"))?;
     let pid = child.id();
-    if !local && !login.is_empty() {
-        // The remote script reads these two lines before starting torc-dash. Sent on stdin, not
-        // in the command, so other users on the login node cannot read them from ps. The pipe
-        // stays open afterwards: closing it is what stops the remote torc-dash.
-        let value = |var| login.iter().find(|(k, _)| *k == var).map_or("", |(_, v)| v);
-        let lines = format!("{}\n{}\n", value("TORC_USERNAME"), value("TORC_PASSWORD"));
-        if let Err(e) = child.stdin.as_mut().unwrap().write_all(lines.as_bytes()) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("Failed to send the server login to ssh: {e}"));
-        }
-    }
 
     // Drain output (ssh errors + torc-dash logs) so the pipes never fill; keep the tail and
     // pick up the port torc-dash reports.
@@ -404,41 +476,50 @@ fn start_tunnel(app: &AppHandle, args: &ConnectArgs) -> Result<String, String> {
     drain(child.stderr.take().unwrap(), &tail, &reported);
     let tail_text = || tail.lock().unwrap().clone();
 
+    let sent = match (stdin_lines, child.stdin.as_mut()) {
+        (Some(lines), Some(stdin)) => stdin.write_all(lines.as_bytes()),
+        _ => Ok(()),
+    };
     // Register the child now so Disconnect or quitting the app can stop it mid-connect.
-    *state.ssh.lock().unwrap() = Some(child);
+    state.procs.lock().unwrap().push(child);
+    if let Err(e) = sent {
+        kill_ssh(state);
+        return Err(format!("Failed to send the server login to {what}: {e}"));
+    }
     let deadline = Instant::now() + CONNECT_TIMEOUT;
     loop {
-        let status = match state.ssh.lock().unwrap().as_mut() {
-            Some(c) if c.id() == pid => c.try_wait(),
-            _ => return Err("Connection cancelled".into()),
+        let status = match state
+            .procs
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|c| c.id() == pid)
+        {
+            Some(c) => c.try_wait(),
+            None => return Err("Connection cancelled".into()),
         };
         if let Ok(Some(status)) = status {
             std::thread::sleep(Duration::from_millis(200)); // let the readers catch up
-            kill_ssh(&state); // reap it and stop anything it left behind
+            kill_ssh(state); // reap it and stop anything it left behind
             return Err(format!("{what} exited ({status})\n{}", tail_text()));
         }
-        // Locally, torc-dash reports the port it bound (the same one, barring a race).
-        let port = if local {
-            reported.load(Ordering::Relaxed)
-        } else {
-            port
-        };
+        let port = port.unwrap_or_else(|| reported.load(Ordering::Relaxed));
         if port != 0 && dashboard_ready(port) {
-            if !local && let Err(e) = push_chat_settings(port) {
-                // Not fatal: the AI Chat tab then shows its setup form.
-                eprintln!("Could not send AI Chat settings to torc-dash: {e}");
-            }
-            let query = token
-                .as_ref()
-                .map_or(String::new(), |t| format!("?token={t}"));
-            return Ok(format!("http://127.0.0.1:{port}/{query}"));
+            return Ok(port);
         }
         if Instant::now() > deadline {
-            kill_ssh(&state);
+            kill_ssh(state);
             return Err(format!("Timed out waiting for torc-dash\n{}", tail_text()));
         }
         std::thread::sleep(Duration::from_millis(500));
     }
+}
+
+fn free_port() -> Result<u16, String> {
+    TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .map(|a| a.port())
+        .map_err(|e| e.to_string())
 }
 
 /// Local port for the dashboard. The same target (a host, or "local") gets the same port each
@@ -507,7 +588,20 @@ fn bundled(name: &str) -> Option<std::path::PathBuf> {
 
 /// torc-dash on this computer, listening on 127.0.0.1:<port>. Runs through the user's login
 /// shell so PATH from their profile applies (apps launched from Finder get a minimal PATH).
-fn local_command(app: &AppHandle, args: &ConnectArgs, port: u16) -> Result<Command, String> {
+/// With `agent_url`, it leaves the torc commands to the torc-dash there.
+fn local_command(
+    app: &AppHandle,
+    args: &ConnectArgs,
+    port: u16,
+    agent_url: Option<&str>,
+) -> Result<Command, String> {
+    // The working directory entered with an agent is the login node's.
+    let workdir = if agent_url.is_some() {
+        ""
+    } else {
+        args.workdir.as_str()
+    };
+    let agent = agent_url.map_or(String::new(), |u| format!(" --agent-url {}", quote_arg(u)));
     let flags = server_flags(args, quote_arg, || {
         // The private server's database lives in the app's data folder.
         let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -519,7 +613,7 @@ fn local_command(app: &AppHandle, args: &ConnectArgs, port: u16) -> Result<Comma
         || args.command.trim().to_string(),
         |p| quote_arg(&p.to_string_lossy()),
     );
-    let line = format!("{program} --host 127.0.0.1 --port {port}{flags}");
+    let line = format!("{program} --host 127.0.0.1 --port {port}{flags}{agent}");
     #[cfg(unix)]
     {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
@@ -532,7 +626,7 @@ fn local_command(app: &AppHandle, args: &ConnectArgs, port: u16) -> Result<Comma
         cmd.arg("-lc")
             .arg(format!("exec /bin/sh -c {}", sh_quote(&script)));
         cmd.stdin(Stdio::null());
-        set_work_dir(&mut cmd, &args.workdir)?;
+        set_work_dir(&mut cmd, workdir)?;
         Ok(cmd)
     }
     #[cfg(windows)]
@@ -542,7 +636,7 @@ fn local_command(app: &AppHandle, args: &ConnectArgs, port: u16) -> Result<Comma
         // raw_arg: Rust's own quoting (\") is not what cmd.exe expects. /S strips the outer quotes.
         cmd.raw_arg(format!("/S /C \"{line}\""))
             .stdin(Stdio::null());
-        set_work_dir(&mut cmd, &args.workdir)?;
+        set_work_dir(&mut cmd, workdir)?;
         Ok(cmd)
     }
 }
@@ -773,8 +867,8 @@ fn kill_ssh(state: &AppState) {
     // Dropping the senders answers any open password prompt with "cancel", which unblocks its
     // handler thread and makes the askpass helper exit.
     state.pending_prompts.lock().unwrap().clear();
-    let child = state.ssh.lock().unwrap().take();
-    if let Some(mut child) = child {
+    let procs = std::mem::take(&mut *state.procs.lock().unwrap());
+    for mut child in procs {
         // Stop the whole process group/tree (torc-dash plus any server it started), then make
         // sure the direct child is gone.
         #[cfg(unix)]
@@ -934,6 +1028,34 @@ mod tests {
     }
 
     #[test]
+    fn split_needs_one_shared_server() {
+        let args = |standalone, url: &str| ConnectArgs {
+            mode: "ssh".into(),
+            host: String::new(),
+            setup: String::new(),
+            command: String::new(),
+            standalone,
+            server_url: url.into(),
+            workdir: String::new(),
+            split: true,
+            username: String::new(),
+            password: String::new(),
+        };
+        let err = |standalone, url| check_split(&args(standalone, url)).unwrap_err();
+        assert!(err(true, "").contains("private torc-server"));
+        assert!(err(false, " ").starts_with("Enter the torc-server URL"));
+        for url in [
+            "http://localhost:8080/torc-service/v1",
+            "http://127.0.0.1:1",
+            "http://[::1]:1",
+        ] {
+            assert!(err(false, url).contains("different machine"), "{url}");
+        }
+        // .invalid never resolves (RFC 6761).
+        assert!(err(false, "https://torc.invalid/torc-service/v1").contains("cannot reach"));
+    }
+
+    #[test]
     fn login_by_choice() {
         let args = |standalone, username: &str, password: &str| ConnectArgs {
             mode: "ssh".into(),
@@ -943,6 +1065,7 @@ mod tests {
             standalone,
             server_url: String::new(),
             workdir: String::new(),
+            split: false,
             username: username.into(),
             password: password.into(),
         };
@@ -979,6 +1102,7 @@ mod tests {
             standalone,
             server_url: url.into(),
             workdir: String::new(),
+            split: false,
             username: String::new(),
             password: String::new(),
         };

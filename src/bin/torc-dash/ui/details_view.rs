@@ -4,10 +4,7 @@
 
 use std::sync::{Arc, LazyLock};
 
-use axum::{
-    Json,
-    extract::{Path, Query, State},
-};
+use axum::extract::{Path, Query, State};
 use maud::{Markup, PreEscaped, html};
 use regex::Regex;
 use serde::Deserialize;
@@ -286,16 +283,15 @@ pub struct ReadFile {
     pub exists: bool,
 }
 
-pub async fn read_file(path: &str) -> Result<ReadFile, String> {
-    let req = crate::ReadFileRequest { path: path.into() };
-    kit::json_of(crate::cli_read_file_handler(Json(req)).await).await
+pub async fn read_file(st: &AppState, path: &str) -> Result<ReadFile, String> {
+    kit::host(st, "/api/cli/read-file", json!({ "path": path })).await
 }
 
 /// Read the first candidate path that exists (e.g. `.o`, then the combined `.log`).
-async fn read_first(paths: &[String]) -> (String, Result<ReadFile, String>) {
+async fn read_first(st: &AppState, paths: &[String]) -> (String, Result<ReadFile, String>) {
     let mut last = Ok(ReadFile::default());
     for p in paths {
-        last = read_file(p).await;
+        last = read_file(st, p).await;
         if last.as_ref().map(|r| r.exists).unwrap_or(true) {
             return (p.clone(), last);
         }
@@ -309,6 +305,7 @@ async fn read_first(paths: &[String]) -> (String, Result<ReadFile, String>) {
 /// logs fall back from .o/.e to the combined .log). `reload` re-renders the pane (it reads
 /// `$details.stream` and `$details.q`).
 pub async fn log_pane(
+    st: &AppState,
     stdout: &[String],
     stderr: &[String],
     stream: &str,
@@ -320,7 +317,7 @@ pub async fn log_pane(
     } else {
         "stdout"
     };
-    let (path, res) = read_first(if stream == "stderr" { stderr } else { stdout }).await;
+    let (path, res) = read_first(st, if stream == "stderr" { stderr } else { stdout }).await;
     let note = match &res {
         Err(e) => Some(format!("Error loading file: {e}")),
         Ok(r) if !r.exists => Some("File does not exist".into()),
@@ -382,12 +379,16 @@ pub fn file_url(path: &str, title: Option<&str>, back: Option<i64>) -> String {
 }
 
 /// `GET /ui/file?path=…&title=…`: the file viewer modal.
-pub async fn file_viewer(Query(q): Query<FileQuery>, Sig(s): Sig<DetailsSig>) -> Ui {
+pub async fn file_viewer(
+    State(st): State<Arc<AppState>>,
+    Query(q): Query<FileQuery>,
+    Sig(s): Sig<DetailsSig>,
+) -> Ui {
     let reload = format!(
         "@get({})",
         js(&format!("{}&part=true", file_url(&q.path, None, None)))
     );
-    let (content, search) = match read_file(&q.path).await {
+    let (content, search) = match read_file(&st, &q.path).await {
         Err(e) => (
             html! { div.empty.error-text { "Error loading file: " (e) } },
             false,
@@ -486,7 +487,7 @@ pub async fn slurm_logs(
     }
     let pane = html! {
         div #slurm-logs.grow-col {
-            (log_pane(&[format!("{base}.o")], &[format!("{base}.e")], &d.details.stream, &d.details.q, &reload).await)
+            (log_pane(&st, &[format!("{base}.o")], &[format!("{base}.e")], &d.details.stream, &d.details.q, &reload).await)
         }
     };
     if q.part {

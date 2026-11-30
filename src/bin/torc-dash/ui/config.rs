@@ -149,7 +149,7 @@ pub async fn view(st: &Arc<AppState>, cx: &Ctx) -> Markup {
                             dt { "Server URL" }
                             dd.mono { (s("api_url").unwrap_or("")) }
                             dt { "User" }
-                            dd { (torc::get_username()) }
+                            dd { (crate::username()) }
                         }
                     }
                     div.test {
@@ -310,9 +310,9 @@ async fn start_server(State(st): State<Arc<AppState>>, Sig(sig): Sig<ConfigSig>)
         let _ = crate::server_stop_handler(State(st.clone())).await;
     }
     let db = f.db.trim();
-    let r: Result<Value, String> = kit::call(
+    let r: Result<Value, String> = kit::host(
         &st,
-        crate::server_start_handler,
+        "/api/server/start",
         json!({"port": port, "database": (!db.is_empty()).then_some(db), "log_level": f.level}),
     )
     .await;

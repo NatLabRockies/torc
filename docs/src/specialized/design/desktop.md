@@ -35,6 +35,37 @@ collects the target and calls the `connect` command in `src-tauri/src/main.rs`, 
 session, waits for the dashboard, and navigates the window to it. From then on the window shows
 torc-dash's own UI.
 
+## Dashboard on this computer (split mode)
+
+With **Run the dashboard on this computer**, a remote session has two processes. ssh starts
+torc-dash on the login node exactly as in remote mode, but forwards it to a spare local port. Then
+the bundled torc-dash starts locally on the target's stable port with
+`--agent-url http://127.0.0.1:<spare port>` and the same `--api-url`, and the window opens that one.
+See [Host routes and `--agent-url`](./dashboard.md#host-routes-and---agent-url) for what runs where.
+
+```mermaid
+flowchart LR
+    subgraph Mac["User's computer"]
+        App["Torc Desktop<br/>(webview)"] --> Local["torc-dash<br/>(UI)"]
+        Local -->|"host routes"| Fwd["ssh -L"]
+    end
+    subgraph Login["Login node"]
+        Fwd --> Dash["torc-dash<br/>(torc CLI, files, MCP)"]
+    end
+    Local --> Server["torc-server"]
+    Dash --> Server
+```
+
+`check_split` runs first and refuses what cannot work: a private server, a blank URL (the two sides
+would each fall back to their own default), a loopback URL (a different machine on each side), and a
+server this computer cannot open a TCP connection to. There is no fallback that tunnels torc-server
+traffic through SSH: when the server is not reachable, running the dashboard on the login node is
+that fallback.
+
+Both processes belong to the session (`AppState::procs`): if either exits, the app stops the other
+and returns to the connect page. The server login goes to both, by stdin remotely and by environment
+locally. AI Chat settings are still pushed to the login node's torc-dash, where chat runs.
+
 ## Remote mode
 
 `ssh_command` runs the system `ssh` with:
@@ -101,8 +132,9 @@ app handling keys or implementing SSH itself.
 - **Process group.** ssh (or local torc-dash) starts in its own process group. `kill_ssh` signals
   the whole group, so local helpers and anything torc-dash started locally stop too. It also drops
   pending askpass prompts.
-- **Monitoring.** `watch_connection` checks every two seconds whether ssh has exited. If it has, the
-  window returns to the connect page with `#lost`, which shows a one-click **Reconnect**.
+- **Monitoring.** `watch_connection` checks every two seconds whether ssh (or, in split mode, either
+  process) has exited. If it has, the window returns to the connect page with `#lost`, which shows a
+  one-click **Reconnect**.
 - **Quit.** `RunEvent::Exit` runs `kill_ssh`; the remote watcher then stops torc-dash.
 - **Timeout.** Connecting fails after 180 seconds, generous enough for typing a password and an MFA
   code. The last few KB of ssh and torc-dash output are kept and shown on failure.

@@ -385,7 +385,7 @@ pub async fn save_job(
 
     let result: Result<bool, String> = async {
         if reset {
-            kit::call(&st, crate::cli_reset_status_handler, wid.clone())
+            kit::host(&st, "/api/cli/reset-status", wid.clone())
                 .await
                 .and_then(kit::cli_result)?;
         }
@@ -415,7 +415,7 @@ pub async fn save_job(
     if reset {
         let mut body = wid;
         body["force"] = json!(true);
-        if let Err(e) = kit::call(&st, crate::cli_initialize_handler, body)
+        if let Err(e) = kit::host(&st, "/api/cli/initialize", body)
             .await
             .and_then(kit::cli_result)
         {
