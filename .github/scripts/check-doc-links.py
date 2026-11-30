@@ -2,13 +2,17 @@
 """Check documentation links.
 
 The internal checker validates Markdown links to local files and headings under docs/src plus
-docs/README.md. The external checker validates HTTP(S) URLs that appear outside fenced code blocks
-and inline code spans.
+docs/README.md, and GitHub links to files of this repository on main, which it resolves in the
+checkout instead of over HTTP. The external checker validates the other HTTP(S) URLs that appear
+outside fenced code blocks and inline code spans. A dead external link (HTTP 404 or 410) is an
+error. Any other failure (5xx, timeout, connection error) may be an outage or throttling, so it is
+a warning unless --strict is given.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 import time
@@ -27,6 +31,13 @@ LOCALHOST_NAMES = ("localhost", "127.0.0.1", "::1")
 # Statuses that indicate the server is blocking automated checkers (bot detection, auth walls, or
 # rate limiting) rather than a genuinely broken link. Treat these as reachable.
 BOT_BLOCK_STATUSES = frozenset({401, 403, 429})
+# Statuses that say the page is gone. Other failures may be temporary.
+DEAD_STATUSES = frozenset({404, 410})
+# Links to this repository's files on main. They are checked in the checkout: github.com throttles
+# CI runners with HTTP 503, and the checkout is the tree a pull request will put on main.
+OWN_REPO_FILE_RE = re.compile(
+    r"^https://github\.com/NatLabRockies/torc/(?:blob|tree)/main/([^#?]*)"
+)
 
 
 @dataclass(frozen=True)
@@ -36,6 +47,7 @@ class LinkProblem:
     target: str
     kind: str
     detail: str
+    warning: bool = False
 
 
 def docs_files() -> list[Path]:
@@ -161,6 +173,23 @@ def collect_external_urls(files: list[Path]) -> list[tuple[Path, int, str]]:
     return urls
 
 
+def own_repo_path(url: str) -> Path | None:
+    """The checkout path a GitHub link to this repository's main branch points at, if it is one."""
+    match = OWN_REPO_FILE_RE.match(url)
+    if not match:
+        return None
+    return REPO_ROOT / urllib.parse.unquote(match.group(1))
+
+
+def check_repo_links(files: list[Path]) -> list[LinkProblem]:
+    problems: list[LinkProblem] = []
+    for path, line_no, url in collect_external_urls(files):
+        target = own_repo_path(url)
+        if target is not None and not target.exists():
+            problems.append(LinkProblem(path, line_no, url, "missing file", display_path(target)))
+    return problems
+
+
 def open_url(url: str, method: str, timeout: int) -> urllib.response.addinfourl:
     request = urllib.request.Request(
         url,
@@ -170,7 +199,8 @@ def open_url(url: str, method: str, timeout: int) -> urllib.response.addinfourl:
     return urllib.request.urlopen(request, timeout=timeout)
 
 
-def check_external_url(url: str, timeout: int, retries: int) -> str | None:
+def check_external_url(url: str, timeout: int, retries: int) -> tuple[str, bool] | None:
+    """None when the URL is reachable, else the error and whether the link is dead."""
     last_error = ""
     for attempt in range(retries + 1):
         for method in ("HEAD", "GET"):
@@ -181,25 +211,38 @@ def check_external_url(url: str, timeout: int, retries: int) -> str | None:
                 if err.code in BOT_BLOCK_STATUSES:
                     return None
                 last_error = f"HTTP {err.code}"
-                if method == "HEAD":
-                    continue
+                # Some servers answer HEAD with an error for a page GET serves, so only GET decides.
+                if method == "GET" and err.code in DEAD_STATUSES:
+                    return last_error, True
             except Exception as err:  # noqa: BLE001 - diagnostics should preserve the source error.
                 last_error = f"{type(err).__name__}: {str(err)[:120]}"
-                if method == "HEAD":
-                    continue
 
         if attempt < retries:
             time.sleep(1 + attempt)
 
-    return last_error
+    return last_error, False
 
 
-def check_external_links(files: list[Path], timeout: int, retries: int) -> list[LinkProblem]:
+def check_external_links(
+    files: list[Path], timeout: int, retries: int, strict: bool
+) -> list[LinkProblem]:
     problems: list[LinkProblem] = []
     for path, line_no, url in collect_external_urls(files):
-        error = check_external_url(url, timeout, retries)
-        if error:
-            problems.append(LinkProblem(path, line_no, url, "external link failed", error))
+        if own_repo_path(url) is not None:
+            continue
+        failure = check_external_url(url, timeout, retries)
+        if failure:
+            error, dead = failure
+            problems.append(
+                LinkProblem(
+                    path,
+                    line_no,
+                    url,
+                    "external link failed" if dead or strict else "external link unreachable",
+                    error,
+                    warning=not dead and not strict,
+                )
+            )
     return problems
 
 
@@ -211,9 +254,17 @@ def display_path(path: Path) -> str:
 
 
 def print_problems(problems: list[LinkProblem]) -> None:
+    annotate = os.environ.get("GITHUB_ACTIONS") == "true"
     for problem in problems:
-        location = f"{display_path(problem.path)}:{problem.line}"
-        print(f"{location}: {problem.kind}: {problem.target} ({problem.detail})")
+        file = display_path(problem.path)
+        message = f"{problem.kind}: {problem.target} ({problem.detail})"
+        if problem.warning and annotate:
+            # A workflow command, so the warning shows on the run summary and the file.
+            message = message.replace("%", "%25")
+            print(f"::warning file={file},line={problem.line}::{message}")
+        else:
+            prefix = "warning: " if problem.warning else ""
+            print(f"{file}:{problem.line}: {prefix}{message}")
 
 
 def main() -> int:
@@ -222,6 +273,11 @@ def main() -> int:
     parser.add_argument("--external", action="store_true", help="check HTTP(S) links")
     parser.add_argument("--timeout", type=int, default=12, help="external URL timeout in seconds")
     parser.add_argument("--retries", type=int, default=2, help="external URL retry count")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="fail on any external link failure, not only on dead links",
+    )
     args = parser.parse_args()
 
     if not args.internal and not args.external:
@@ -232,11 +288,12 @@ def main() -> int:
     problems: list[LinkProblem] = []
     if args.internal:
         problems.extend(check_internal_links(files))
+        problems.extend(check_repo_links(files))
     if args.external:
-        problems.extend(check_external_links(files, args.timeout, args.retries))
+        problems.extend(check_external_links(files, args.timeout, args.retries, args.strict))
 
-    if problems:
-        print_problems(problems)
+    print_problems(problems)
+    if any(not problem.warning for problem in problems):
         return 1
 
     checks = []
@@ -244,7 +301,8 @@ def main() -> int:
         checks.append("internal")
     if args.external:
         checks.append("external")
-    print(f"Documentation link check passed ({', '.join(checks)}).")
+    warnings = f" with {len(problems)} warning(s)" if problems else ""
+    print(f"Documentation link check passed ({', '.join(checks)}){warnings}.")
     return 0
 
 
