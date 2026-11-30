@@ -322,12 +322,16 @@ async fn start_server(State(st): State<Arc<AppState>>, Sig(sig): Sig<ConfigSig>)
         let _ = crate::server_stop_handler(State(st.clone())).await;
     }
     let db = f.db.trim();
-    let r: Result<Value, String> = kit::host(
-        &st,
-        "/api/server/start",
-        json!({"port": port, "database": (!db.is_empty()).then_some(db), "log_level": f.level}),
-    )
-    .await;
+    // The managed server belongs to this torc-dash: not a host route.
+    let req =
+        json!({"port": port, "database": (!db.is_empty()).then_some(db), "log_level": f.level});
+    let r: Result<Value, String> = match serde_json::from_value(req) {
+        Ok(req) => {
+            kit::json_of(crate::server_start_handler(State(st.clone()), axum::Json(req)).await)
+                .await
+        }
+        Err(e) => Err(e.to_string()),
+    };
     match r {
         Ok(v) if v["success"] == true => {
             // Give the server a moment to accept connections before the re-render pings it.

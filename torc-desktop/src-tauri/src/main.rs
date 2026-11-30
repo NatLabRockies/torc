@@ -346,7 +346,12 @@ fn show_error(app: &AppHandle, message: &str) {
 fn start_tunnel(app: &AppHandle, args: &ConnectArgs) -> Result<String, String> {
     let state = app.state::<AppState>();
     kill_ssh(&state);
+    // A failure part-way (say, the local torc-dash after ssh is up) must not leave the rest of
+    // the session running: nothing watches it until connecting succeeds.
+    start_session(app, &state, args).inspect_err(|_| kill_ssh(&state))
+}
 
+fn start_session(app: &AppHandle, state: &AppState, args: &ConnectArgs) -> Result<String, String> {
     let local = args.mode == "local";
     let split = !local && args.split;
     if split {
@@ -365,8 +370,8 @@ fn start_tunnel(app: &AppHandle, args: &ConnectArgs) -> Result<String, String> {
         let value = |var| login.iter().find(|(k, _)| *k == var).map_or("", |(_, v)| v);
         let lines = (!login.is_empty())
             .then(|| format!("{}\n{}\n", value("TORC_USERNAME"), value("TORC_PASSWORD")));
-        let cmd = ssh_command(&state, args, forward)?;
-        run_until_ready(&state, cmd, "ssh", lines.as_deref(), Some(forward))?;
+        let cmd = ssh_command(state, args, forward)?;
+        run_until_ready(state, cmd, "ssh", lines.as_deref(), Some(forward))?;
         if let Err(e) = push_chat_settings(forward) {
             // Not fatal: the AI Chat tab then shows its setup form.
             eprintln!("Could not send AI Chat settings to torc-dash: {e}");
@@ -383,7 +388,13 @@ fn start_tunnel(app: &AppHandle, args: &ConnectArgs) -> Result<String, String> {
     let token = random_hex();
     let mut cmd = local_command(app, args, port, agent_url.as_deref())?;
     cmd.env("TORC_DASH_TOKEN", &token);
-    cmd.envs(login.iter().copied());
+    // On Unix under other names, which the command line renames after the login shell has read
+    // its profile (see LOGIN_SH): set directly, a profile that exports TORC_PASSWORD would
+    // replace the entered one. Windows runs no profile.
+    for (var, value) in &login {
+        let prefix = if cfg!(unix) { "DESKTOP_" } else { "" };
+        cmd.env(format!("{prefix}{var}"), value);
+    }
     // Have the bundled torc-dash run the bundled tools, not whatever PATH finds.
     for (var, name) in [
         ("TORC_BIN", "torc"),
@@ -395,7 +406,7 @@ fn start_tunnel(app: &AppHandle, args: &ConnectArgs) -> Result<String, String> {
         }
     }
     // torc-dash reports the port it bound (the same one, barring a race).
-    let port = run_until_ready(&state, cmd, "torc-dash", None, None)?;
+    let port = run_until_ready(state, cmd, "torc-dash", None, None)?;
     Ok(format!("http://127.0.0.1:{port}/?token={token}"))
 }
 
@@ -621,7 +632,7 @@ fn local_command(
         // Common install locations that a GUI app's PATH lacks, in case the profile doesn't add
         // them. The script runs under /bin/sh because the login shell may be csh or fish.
         let script = format!(
-            "PATH=\"$PATH:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin\"; exec {line}"
+            "PATH=\"$PATH:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin\"; {LOGIN_SH}exec {line}"
         );
         cmd.arg("-lc")
             .arg(format!("exec /bin/sh -c {}", sh_quote(&script)));
@@ -640,6 +651,13 @@ fn local_command(
         Ok(cmd)
     }
 }
+
+/// Applies the server login passed as DESKTOP_TORC_USERNAME / DESKTOP_TORC_PASSWORD (see
+/// `start_session`), leaving the profile's values alone when one is not given.
+#[cfg(unix)]
+const LOGIN_SH: &str = "[ -z \"$DESKTOP_TORC_USERNAME\" ] || export TORC_USERNAME=\"$DESKTOP_TORC_USERNAME\"; \
+     [ -z \"$DESKTOP_TORC_PASSWORD\" ] || export TORC_PASSWORD=\"$DESKTOP_TORC_PASSWORD\"; \
+     unset DESKTOP_TORC_USERNAME DESKTOP_TORC_PASSWORD; ";
 
 /// torc-dash flags selecting its torc-server: a private localhost-only one, a shared URL, or
 /// (empty) whatever TORC_API_URL / the torc config says. `database` gives the quoted db path.
@@ -1025,6 +1043,27 @@ mod tests {
         drop(stdin);
         child.wait().unwrap();
         assert!(out.contains("got=kept= p'\"$HOME \\n`id`="), "{out}");
+    }
+
+    /// The local command line applies the entered login over what the profile exported.
+    #[cfg(unix)]
+    #[test]
+    fn local_login_wins_over_profile() {
+        let script = format!(
+            "{LOGIN_SH}printf '%s=%s=%s' \"$TORC_USERNAME\" \"$TORC_PASSWORD\" \"$DESKTOP_TORC_PASSWORD\""
+        );
+        let out = Command::new("/bin/sh")
+            .args(["-c", &script])
+            .env("TORC_USERNAME", "from-profile")
+            .env("TORC_PASSWORD", "from-profile")
+            .env("DESKTOP_TORC_PASSWORD", "p'\"$HOME `id`")
+            .env_remove("DESKTOP_TORC_USERNAME")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "from-profile=p'\"$HOME `id`="
+        );
     }
 
     #[test]

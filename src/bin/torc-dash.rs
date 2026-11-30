@@ -294,6 +294,11 @@ async fn guard_requests(
     next.run(req).await
 }
 
+/// Largest request body a host route accepts, here or forwarded. Above axum's 2 MiB default:
+/// the UI re-sends bodies it accepted (specs, imports) as JSON, which may be a little larger
+/// than what it received.
+const HOST_BODY_LIMIT: usize = 8 * 1024 * 1024;
+
 /// Starts a request to the agent's `path` (with query), carrying its token.
 fn agent_request(
     client: &reqwest::Client,
@@ -354,9 +359,9 @@ async fn forward_to_agent(
         )
             .into_response()
     };
-    let body = match axum::body::to_bytes(body, usize::MAX).await {
-        Ok(b) => b,
-        Err(e) => return failed(e.to_string()),
+    // The handler's extractor would enforce the limit; forwarding has to itself.
+    let Ok(body) = axum::body::to_bytes(body, HOST_BODY_LIMIT).await else {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "Request body is too large").into_response();
     };
     let mut out = agent_request(&state.client, agent, parts.method.clone(), path).body(body);
     if let Some(v) = parts.headers.get(header::CONTENT_TYPE) {
@@ -614,6 +619,29 @@ async fn main() -> Result<()> {
         dash_config.torc_server_bin.clone()
     };
     let standalone = cli.standalone || dash_config.standalone;
+    // Checked before standalone mode starts its server, so a refusal leaves nothing running.
+    let agent = match cli.agent_url.as_deref().map(str::trim) {
+        Some(url) if !url.is_empty() => {
+            if standalone {
+                anyhow::bail!(
+                    "--agent-url cannot be combined with --standalone: the other torc-dash \
+                     could not reach a server private to this one"
+                );
+            }
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                anyhow::bail!("--agent-url must start with http:// or https://: {url}");
+            }
+            info!("Running torc commands through the torc-dash at {}", url);
+            Some(Agent {
+                url: url.trim_end_matches('/').to_string(),
+                // From the environment only, like TORC_DASH_TOKEN.
+                token: std::env::var("TORC_DASH_AGENT_TOKEN")
+                    .ok()
+                    .filter(|t| !t.trim().is_empty()),
+            })
+        }
+        _ => None,
+    };
     let server_port = if explicit("server_port") {
         cli.server_port
     } else {
@@ -843,29 +871,6 @@ async fn main() -> Result<()> {
         api_url.clone()
     };
     info!("API URL: {}", final_api_url);
-
-    let agent = match cli.agent_url.as_deref().map(str::trim) {
-        Some(url) if !url.is_empty() => {
-            if standalone {
-                anyhow::bail!(
-                    "--agent-url cannot be combined with --standalone: the other torc-dash \
-                     could not reach a server private to this one"
-                );
-            }
-            if !(url.starts_with("http://") || url.starts_with("https://")) {
-                anyhow::bail!("--agent-url must start with http:// or https://: {url}");
-            }
-            info!("Running torc commands through the torc-dash at {}", url);
-            Some(Agent {
-                url: url.trim_end_matches('/').to_string(),
-                // From the environment only, like TORC_DASH_TOKEN.
-                token: std::env::var("TORC_DASH_AGENT_TOKEN")
-                    .ok()
-                    .filter(|t| !t.trim().is_empty()),
-            })
-        }
-        _ => None,
-    };
 
     // Build HTTP client with TLS settings
     let tls = torc::client::apis::configuration::TlsConfig {
@@ -1128,9 +1133,7 @@ async fn main() -> Result<()> {
         .route("/api/chat", post(chat_handler))
         .route("/api/chat/status", get(chat_status_handler))
         .route("/api/chat/configure", post(configure_chat_handler))
-        // The UI re-sends request bodies it accepted (specs, imports) as JSON, which may be a
-        // little larger than what it received.
-        .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024))
+        .layer(axum::extract::DefaultBodyLimit::max(HOST_BODY_LIMIT))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             forward_to_agent,

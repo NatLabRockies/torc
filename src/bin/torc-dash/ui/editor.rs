@@ -933,9 +933,11 @@ async fn open_path(State(st): State<Arc<AppState>>, Sig(s): Sig<Sigs>) -> Ui {
         error: Option<String>,
         exists: bool,
     }
-    let r: Res = kit::host(&st, "/api/cli/read-file", json!({ "path": path }))
-        .await
-        .unwrap_or_default();
+    let r: Res = match kit::host(&st, "/api/cli/read-file", json!({ "path": path })).await {
+        Ok(r) => r,
+        // E.g. the agent cannot be reached: not the same as a missing file.
+        Err(e) => return Ui::new().err(e),
+    };
     if !r.exists {
         return Ui::new().err(format!("{path} does not exist"));
     }

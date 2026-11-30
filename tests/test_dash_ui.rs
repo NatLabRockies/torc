@@ -45,6 +45,8 @@ fn start_dash_with(api_url: &str, torc_bin: &str, agent: Option<&Dash>) -> Dash 
         .args(["--host", "127.0.0.1", "--port", &port.to_string()])
         .args(["--api-url", api_url])
         .args(["--torc-bin", torc_bin])
+        .arg("--torc-server-bin")
+        .arg(common::torc_server_binary_path())
         .args(agent.iter().flat_map(|a| ["--agent-url", &a.base]))
         .env("TORC_DASH_AGENT_TOKEN", TOKEN)
         .env("TORC_DASH_TOKEN", TOKEN)
@@ -143,6 +145,36 @@ fn dash_routes_render_through_agent(start_server: &ServerProcess) {
         "/ui/tab",
         &json!({"tab": "debugging", "wf": wf, "refresh": 0}),
     );
+}
+
+/// Settings can start and stop a torc-server of the dashboard's own (not a host route).
+#[test]
+fn settings_starts_managed_server() {
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let work = tempfile::tempdir().unwrap();
+    let dash = start_dash(&format!("http://127.0.0.1:{port}/torc-service/v1"));
+    let post = |path: &str, signals: serde_json::Value| {
+        reqwest::blocking::Client::new()
+            .post(format!("{}{path}", dash.base))
+            .header("X-Torc-Dash-Token", TOKEN)
+            .json(&signals)
+            .send()
+            .unwrap()
+            .text()
+            .unwrap()
+    };
+    let db = work.path().join("t.db");
+    let body = post(
+        "/ui/config/server/start",
+        json!({"config": {"port": port, "level": "info", "db": db}}),
+    );
+    assert!(body.contains("Server started"), "{body}");
+    let body = post("/ui/config/server/stop", json!({}));
+    assert!(body.contains("stopped"), "{body}");
 }
 
 fn check_routes(dash: &Dash, wf: i64, job_id: i64, work: &std::path::Path) {

@@ -146,16 +146,18 @@ async fn stream(
             yield finish(id, &mode, "failed", vec![("error", "Could not start the command".into())]);
             return;
         }
-        let mut buf = String::new();
+        // Bytes, decoded per event: a forwarded stream's chunks can split a UTF-8 character.
+        let mut buf: Vec<u8> = Vec::new();
         let mut count = 1usize;
         let mut end: Option<String> = None;
         while let Some(chunks) = body.next().await {
             for c in chunks.into_iter().flatten() {
-                buf.push_str(&String::from_utf8_lossy(&c));
+                buf.extend_from_slice(&c);
             }
             let mut out: Vec<(&str, String)> = Vec::new();
-            while let Some(i) = buf.find("\n\n") {
-                let block: String = buf.drain(..i + 2).collect();
+            while let Some(i) = buf.windows(2).position(|w| w == b"\n\n") {
+                let block: Vec<u8> = buf.drain(..i + 2).collect();
+                let block = String::from_utf8_lossy(&block);
                 let (mut event, mut data) = ("message", Vec::new());
                 for l in block.lines() {
                     if let Some(e) = l.strip_prefix("event:") {
