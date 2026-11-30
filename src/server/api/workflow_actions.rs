@@ -27,8 +27,9 @@ use super::{
 // 20261130000000_on_jobs_complete_runnable_gates) keep both current on every job status change
 // and job delete, in the same transaction, so a poll only compares counts.
 //
-// Status ints are pinned by `test_status_ints_match_sql`: 0 uninitialized, 1 blocked,
-// 5 completed, 6 failed, 7 canceled, 8 terminated. (9 disabled is deprecated and never set.)
+// The SQL triggers hard-code status ints, pinned by `test_status_ints_match_sql`: 0 uninitialized,
+// 1 blocked, 5 completed, 6 failed, 7 canceled, 8 terminated. (9 disabled is deprecated and never
+// set.) `link_action_gates` evaluates the same conditions with bound `JobStatus` values.
 //
 // An action triggers when no gate is unsatisfied and at least one gate is runnable:
 // - on_jobs_ready: every gate is past uninitialized/blocked (ready, pending, running,
@@ -42,20 +43,6 @@ use super::{
 //
 // Event triggers (on_workflow_start, on_workflow_complete, on_worker_*) have no job state; for them
 // `trigger_count >= required_triggers` is an armed flag set by `arm_event_actions`.
-macro_rules! gate_satisfied {
-    () => {
-        "CASE a.trigger_type WHEN 'on_jobs_ready' THEN j.status NOT IN (0, 1) \
-         ELSE j.status IN (5, 6, 7, 8) END"
-    };
-}
-
-/// Gates counted in `runnable_count`: past blocked, not canceled.
-macro_rules! gate_runnable {
-    () => {
-        "j.status NOT IN (0, 1, 7)"
-    };
-}
-
 macro_rules! is_job_gated {
     () => {
         "a.trigger_type IN ('on_jobs_ready', 'on_jobs_complete')"
@@ -161,15 +148,20 @@ pub async fn link_action_gates(
          SELECT a.id, a.trigger_type, MAX(\
          COALESCE((SELECT COUNT(DISTINCT g.value) FROM json_each(a.job_ids) g), 0), 1) \
          - (SELECT COUNT(*) FROM workflow_action_job l JOIN job j ON j.id = l.job_id \
-            WHERE l.action_id = a.id AND ",
-        gate_satisfied!(),
-        "), (SELECT COUNT(*) FROM workflow_action_job l JOIN job j ON j.id = l.job_id \
-            WHERE l.action_id = a.id AND ",
-        gate_runnable!(),
-        ") FROM workflow_action a WHERE a.id = ? AND ",
+            WHERE l.action_id = a.id AND CASE a.trigger_type WHEN 'on_jobs_ready' \
+            THEN j.status NOT IN (?2, ?3) ELSE j.status IN (?4, ?5, ?6, ?7) END), \
+         (SELECT COUNT(*) FROM workflow_action_job l JOIN job j ON j.id = l.job_id \
+            WHERE l.action_id = a.id AND j.status NOT IN (?2, ?3, ?6)) \
+         FROM workflow_action a WHERE a.id = ?1 AND ",
         is_job_gated!()
     ))
     .bind(action_id)
+    .bind(JobStatus::Uninitialized.to_int())
+    .bind(JobStatus::Blocked.to_int())
+    .bind(JobStatus::Completed.to_int())
+    .bind(JobStatus::Failed.to_int())
+    .bind(JobStatus::Canceled.to_int())
+    .bind(JobStatus::Terminated.to_int())
     .execute(&mut *conn)
     .await
     .map_err(|e| database_error_with_msg(e, "Failed to count unsatisfied action gates"))?;
@@ -1388,15 +1380,13 @@ mod tests {
         for (status, n) in ints {
             assert_eq!(status.to_int(), n, "{status:?}");
         }
-        assert!(gate_satisfied!().contains("NOT IN (0, 1)"));
-        assert!(gate_satisfied!().contains("IN (5, 6, 7, 8)"));
-        // The SQL trigger that maintains unsatisfied_count must use the same status sets.
+        // The SQL trigger that maintains the gate counts must use the same status sets as
+        // `link_action_gates`.
         let migration = include_str!(
             "../../../torc-server/migrations/20261130000000_on_jobs_complete_runnable_gates.up.sql"
         );
         assert!(migration.contains("NEW.status IN (0, 1)"));
         assert!(migration.contains("NEW.status NOT IN (5, 6, 7, 8)"));
-        assert!(gate_runnable!().contains("NOT IN (0, 1, 7)"));
         assert!(migration.contains("NEW.status NOT IN (0, 1, 7)"));
         assert!(migration.contains("OLD.status NOT IN (0, 1, 7)"));
     }
