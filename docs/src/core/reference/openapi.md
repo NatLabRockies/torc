@@ -22,14 +22,18 @@ bash sync_openapi.sh emit
 # Verify checked-in specs match the emitted contract
 bash sync_openapi.sh check
 
-# Regenerate Rust, Python, and Julia clients from the checked-in contract
+# Regenerate Rust and Python clients from the checked-in contract
 bash sync_openapi.sh clients
 
-# Or regenerate all three client surfaces from the emitted Rust spec before promotion
+# Or regenerate both client surfaces from the emitted Rust spec before promotion
 bash sync_openapi.sh emit
 bash sync_openapi.sh check
 bash sync_openapi.sh clients --use-rust-spec
 ```
+
+> **Julia client removed.** The generated Julia client was last shipped in v1.2.1 and has been
+> removed from the repository because it had no known users. If you would like it restored, please
+> [open an issue](https://github.com/NatLabRockies/torc/issues).
 
 ## Core Endpoints
 

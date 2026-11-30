@@ -15,7 +15,7 @@ Choose the interface that fits your workflow:
   GitHub Copilot to manage workflows through natural language. _"Create a workflow with 10 parallel
   jobs"_ or _"Why did job 5 fail?"_
 - **Spec Files** — YAML, KDL, or JSON5 files for version-controlled workflow definitions
-- **Python/Julia APIs** — Libraries for programmatic workflow generation
+- **Python API** — Library for programmatic workflow generation
 
 All interfaces work with the same server — mix and match as needed.
 

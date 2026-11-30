@@ -33,7 +33,6 @@ python_client/**/*.egg-info/
 torc-server/db/sqlite/dev.db-shm
 torc-server/db/sqlite/dev.db-wal
 
-julia_client/Torc/Manifest.toml
 output
 torc_output
 .mcp.json

@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Verify that the checked-in Python and Julia API clients match what
+# Verify that the checked-in Python API client matches what
 # openapi-generator would produce from the current api/openapi.yaml.
 # Exits non-zero and prints a diff when drift is detected.
 
@@ -24,16 +24,13 @@ SPEC_DIR="$(cd "$(dirname "${SPEC_PATH}")" && pwd)"
 SPEC_FILE="$(basename "${SPEC_PATH}")"
 
 TMP_PYTHON="$(mktemp -d "${TMPDIR:-/tmp}/torc-py-check.XXXXXX")"
-TMP_JULIA="$(mktemp -d "${TMPDIR:-/tmp}/torc-jl-check.XXXXXX")"
 
 # shellcheck disable=SC2329,SC2317  # invoked indirectly via trap
 cleanup_tmp() {
   # Docker may create root-owned files that the CI runner cannot delete directly.
-  # Use a container to remove them, then clean up the (now-empty) temp dirs.
-  for d in "${TMP_PYTHON}" "${TMP_JULIA}"; do
-    "${CONTAINER_EXEC}" run --rm -v "${d}":/tmp_clean alpine rm -rf /tmp_clean/* 2>/dev/null || true
-    rm -rf "${d}" 2>/dev/null || true
-  done
+  # Use a container to remove them, then clean up the (now-empty) temp dir.
+  "${CONTAINER_EXEC}" run --rm -v "${TMP_PYTHON}":/tmp_clean alpine rm -rf /tmp_clean/* 2>/dev/null || true
+  rm -rf "${TMP_PYTHON}" 2>/dev/null || true
 }
 trap cleanup_tmp EXIT
 
@@ -57,15 +54,6 @@ docker_run run \
   generate -g python --input-spec="/spec/${SPEC_FILE}" -o /python_client -c /data/config.json \
   --additional-properties=packageVersion="${API_VERSION}"
 
-echo "Generating Julia client from ${SPEC_FILE}…"
-docker_run run \
-  -v "${SCRIPT_DIR}":/data \
-  -v "${SPEC_DIR}":/spec \
-  -v "${TMP_JULIA}":/julia_client \
-  "docker.io/openapitools/openapi-generator-cli:${OPENAPI_CLI_VERSION}@${OPENAPI_CLI_DIGEST}" \
-  generate -g julia-client --input-spec="/spec/${SPEC_FILE}" -o /julia_client \
-  --additional-properties=packageVersion="${API_VERSION}"
-
 RC=0
 
 echo "Checking Python client parity…"
@@ -77,36 +65,6 @@ if ! diff -rq "${TMP_PYTHON}/torc/openapi_client" \
   RC=1
 else
   echo "Python client is up to date."
-fi
-
-echo "Checking Julia client parity…"
-JULIA_DRIFT=0
-if ! diff -rq "${TMP_JULIA}/src" \
-              "${REPO_ROOT}/julia_client/Torc/src/api" >/dev/null 2>&1; then
-  echo "Julia client API sources are out of date with ${SPEC_FILE}" >&2
-  diff -ru "${REPO_ROOT}/julia_client/Torc/src/api" \
-           "${TMP_JULIA}/src" || true
-  JULIA_DRIFT=1
-fi
-if ! diff -rq "${TMP_JULIA}/docs" \
-              "${REPO_ROOT}/julia_client/julia_client/docs" >/dev/null 2>&1; then
-  echo "Julia client docs are out of date with ${SPEC_FILE}" >&2
-  diff -ru "${REPO_ROOT}/julia_client/julia_client/docs" \
-           "${TMP_JULIA}/docs" || true
-  JULIA_DRIFT=1
-fi
-if ! diff -q "${TMP_JULIA}/README.md" \
-             "${REPO_ROOT}/julia_client/julia_client/README.md" >/dev/null 2>&1; then
-  echo "Julia client README is out of date with ${SPEC_FILE}" >&2
-  diff -u "${REPO_ROOT}/julia_client/julia_client/README.md" \
-          "${TMP_JULIA}/README.md" || true
-  JULIA_DRIFT=1
-fi
-
-if [[ "${JULIA_DRIFT}" -eq 1 ]]; then
-  RC=1
-else
-  echo "Julia client is up to date."
 fi
 
 if [[ "${RC}" -ne 0 ]]; then

@@ -223,7 +223,6 @@ libraries.
    This regenerates:
    - Rust client: `src/client/apis/`
    - Python client: `python_client/src/torc/openapi_client/`
-   - Julia client: `julia_client/Torc/src/api/`
 
    `clients --use-rust-spec` uses the current `api/openapi.codegen.yaml`. Run `emit` first so the
    generated clients reflect the latest Rust-owned contract, and `check` to verify the checked-in
@@ -252,9 +251,6 @@ libraries.
 
    # Python
    cd python_client && pytest
-
-   # Julia
-   julia --project=julia_client/Torc -e "import Pkg; Pkg.test()"
    ```
 
 ### OpenAPI Conventions
@@ -269,14 +265,14 @@ libraries.
 When implementing a user-facing feature, ensure it is exposed through the appropriate interfaces.
 The following table shows where features should be implemented:
 
-| Interface        | Location                                                            | Primary Use Case                                                         |
-| ---------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| CLI              | `src/client/commands/`                                              | Command-line automation, scripting                                       |
-| HTTP API         | `src/openapi_spec.rs`, `src/server/live_router.rs`, `src/models.rs` | Rust-owned API contract source                                           |
-| OpenAPI artifact | `api/openapi.yaml`                                                  | Checked-in emitted contract for Python/Julia integration, external tools |
-| Dashboard        | `torc-dash/src/`                                                    | Web-based monitoring and management                                      |
-| TUI              | `src/tui/`                                                          | Interactive terminal monitoring                                          |
-| MCP Server       | `torc-mcp-server/src/`                                              | AI assistant integration                                                 |
+| Interface        | Location                                                            | Primary Use Case                                                   |
+| ---------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| CLI              | `src/client/commands/`                                              | Command-line automation, scripting                                 |
+| HTTP API         | `src/openapi_spec.rs`, `src/server/live_router.rs`, `src/models.rs` | Rust-owned API contract source                                     |
+| OpenAPI artifact | `api/openapi.yaml`                                                  | Checked-in emitted contract for Python integration, external tools |
+| Dashboard        | `torc-dash/src/`                                                    | Web-based monitoring and management                                |
+| TUI              | `src/tui/`                                                          | Interactive terminal monitoring                                    |
+| MCP Server       | `torc-mcp-server/src/`                                              | AI assistant integration                                           |
 
 ### CLI Implementation
 
@@ -319,10 +315,10 @@ pub fn handle_feature_commands(
 - Include pagination support via `--offset` and `--limit` flags
 - Provide helpful error messages with context
 
-### HTTP API (Python/Julia)
+### HTTP API (Python)
 
-After updating the Rust-owned API contract and promoting the emitted spec, the Python and Julia
-clients are auto-generated. Ensure:
+After updating the Rust-owned API contract and promoting the emitted spec, the Python client is
+auto-generated. Ensure:
 
 1. All new endpoints have proper request/response schemas
 2. Query parameters are documented
