@@ -210,9 +210,10 @@ SSH tunnel, and remembering to stop everything afterwards. The goals:</p>
         Dash --&gt; Server[&quot;torc-server&lt;br/&gt;(shared or private)&quot;]
     end
 </pre>
-<p>The connect page (<code>src/App.svelte</code>) collects the target and calls the <code>connect</code> command in
-<code>src-tauri/src/main.rs</code>, which starts the session, waits for the dashboard, and navigates the window
-to it. From then on the window shows torc-dash's own UI.</p>
+<p>The connect page (<code>ui/index.html</code>, a static form with a short script that uses Tauri's global API)
+collects the target and calls the <code>connect</code> command in <code>src-tauri/src/main.rs</code>, which starts the
+session, waits for the dashboard, and navigates the window to it. From then on the window shows
+torc-dash's own UI.</p>
 <h2 id="remote-mode"><a class="header" href="#remote-mode">Remote mode</a></h2>
 <p><code>ssh_command</code> runs the system <code>ssh</code> with:</p>
 <ul>
@@ -307,20 +308,21 @@ WebKitGTK show their own pickers.</p>
 <p>The dashboard notifies with the Web Notification API. tauri-plugin-notification injects a
 <code>window.Notification</code> polyfill into every page that sends it to the OS. The <code>dashboard</code> capability
 lets the remote origin <code>http://127.0.0.1:*</code> call only the plugin's permission and notify commands;
-it gets no other IPC.</p>
+it gets no other IPC. <code>app.withGlobalTauri</code> (which the connect page needs, having no bundler) also
+defines <code>window.__TAURI__</code> in the dashboard, but capabilities, not that object, decide what a page
+may call, so this grants nothing more.</p>
 <h2 id="build-and-distribution"><a class="header" href="#build-and-distribution">Build and distribution</a></h2>
 <ul>
-<li>CI (<code>.github/workflows/dashboard.yml</code>) type-checks the connect page and runs <code>cargo fmt</code>, clippy,
-and the unit tests on macOS for every pull request.</li>
+<li>CI (<code>.github/workflows/dashboard.yml</code>) runs <code>cargo fmt</code>, clippy, and the unit tests on macOS for
+every pull request.</li>
 <li>Tagged releases (<code>.github/workflows/release.yml</code>) build installers on each OS: a <code>.dmg</code> for macOS
 on Apple Silicon, an <code>.AppImage</code> and a <code>.deb</code> for Linux x86_64 (built on Ubuntu 22.04 for older
-glibc), and <code>.msi</code> and NSIS <code>.exe</code> installers for Windows x64. They are attached to the GitHub
-release.</li>
+glibc), and <code>.msi</code> and NSIS <code>.exe</code> installers for Windows x64, using the Tauri CLI installed with
+<code>cargo install</code>. They are attached to the GitHub release. No Node.js is involved.</li>
 <li>The macOS app is ad-hoc signed (<code>signingIdentity: "-"</code>), not signed with a Developer ID or
 notarized, so users clear the quarantine flag once after downloading (see the README).</li>
 <li>The app's version follows torc's. <code>tauri.conf.json</code> has no version, so Tauri uses
-<code>src-tauri/Cargo.toml</code>, which <code>cargo release</code> updates along with <code>package.json</code> and the lock files
-(<code>release.toml</code>).</li>
+<code>src-tauri/Cargo.toml</code>, which <code>cargo release</code> updates along with its lock file (<code>release.toml</code>).</li>
 </ul>
 <h2 id="alternatives-considered"><a class="header" href="#alternatives-considered">Alternatives considered</a></h2>
 <ul>

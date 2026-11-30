@@ -194,7 +194,8 @@ features. This page covers the server (<code>src/bin/torc-dash.rs</code>). The b
 <p>Users need a visual way to create, run, monitor, and debug workflows, often on HPC login nodes they
 reach only over SSH. The design goals:</p>
 <ul>
-<li><strong>One binary, no runtime dependencies.</strong> The UI is embedded; Node.js is needed only to change it.</li>
+<li><strong>One binary, no runtime dependencies.</strong> The UI is rendered by torc-dash itself; there is no
+JavaScript build step.</li>
 <li><strong>Same behavior as the CLI.</strong> Operations that the CLI already implements (create, run, submit,
 recover, ...) must not be reimplemented with subtly different semantics.</li>
 <li><strong>Safe on shared machines.</strong> A login node has many users; the dashboard must be reachable only by
@@ -203,19 +204,19 @@ its owner.</li>
 </ul>
 <h2 id="architecture"><a class="header" href="#architecture">Architecture</a></h2>
 <pre class="mermaid">flowchart LR
-    Browser[&quot;Browser / Torc Desktop&lt;br/&gt;(Svelte UI)&quot;] &lt;--&gt;|HTTP + SSE| Dash[&quot;torc-dash&quot;]
-    Dash &lt;--&gt;|&quot;proxy /torc-service/*&quot;| Server[&quot;torc-server&quot;]
+    Browser[&quot;Browser / Torc Desktop&lt;br/&gt;(Datastar)&quot;] &lt;--&gt;|HTTP + SSE| Dash[&quot;torc-dash&quot;]
+    Dash &lt;--&gt;|REST| Server[&quot;torc-server&quot;]
     Dash --&gt;|subprocess| CLI[&quot;torc CLI&quot;]
     Dash &lt;--&gt;|&quot;MCP over stdio&quot;| MCP[&quot;torc-mcp-server&quot;]
     Dash &lt;--&gt;|HTTPS| LLM[&quot;LLM provider&lt;br/&gt;(Anthropic, gateway, OpenAI, Ollama)&quot;]
     CLI --&gt; Server
     MCP --&gt; Server
 </pre>
-<p>torc-dash has five jobs:</p>
+<p>torc-dash has four jobs:</p>
 <ol>
-<li><strong>Serve the UI</strong>: the built Svelte app, embedded with <code>rust_embed</code> from <code>torc-dash/static/</code>.</li>
-<li><strong>Proxy the REST API</strong>: <code>/torc-service/*</code> is forwarded to torc-server unchanged, so the UI uses
-the OpenAPI-typed client directly.</li>
+<li><strong>Serve the UI</strong>: HTML rendered on the server (<code>src/bin/torc-dash/ui/</code>, <code>/ui/*</code> routes), with
+Datastar and styles embedded with <code>rust_embed</code> from <code>torc-dash/static/</code>. The views read
+torc-server's REST API from Rust; the browser never talks to torc-server.</li>
 <li><strong>Run CLI commands</strong>: <code>/api/cli/*</code> endpoints run <code>torc</code> as a subprocess for anything that
 involves files, multi-step logic, or long-running execution.</li>
 <li><strong>Manage a private torc-server</strong> in standalone mode.</li>
@@ -241,8 +242,7 @@ Torc Desktop parses this line to learn the port in local mode.</li>
 <h2 id="http-surface"><a class="header" href="#http-surface">HTTP surface</a></h2>
 <p>Routes are grouped by what backs them. The full list is the <code>Router::new()</code> block in <code>main</code>.</p>
 <div class="table-wrapper"><table><thead><tr><th>Group</th><th>Routes</th><th>Backed by</th></tr></thead><tbody>
-<tr><td>UI</td><td><code>/</code>, <code>/static/*</code></td><td>embedded assets</td></tr>
-<tr><td>REST proxy</td><td><code>/torc-service/*</code> (all methods)</td><td>torc-server</td></tr>
+<tr><td>UI</td><td><code>/</code>, <code>/static/*</code>, <code>/ui/*</code></td><td>server-rendered views</td></tr>
 <tr><td>Lifecycle</td><td><code>/api/cli/*</code>: create, validate, run, submit, cancel, ...</td><td><code>torc</code> subprocess</td></tr>
 <tr><td>Streaming</td><td><code>GET /api/cli/run-stream</code></td><td><code>torc run</code> / <code>watch</code> as SSE</td></tr>
 <tr><td>Files</td><td><code>/api/cli/*</code>: read-file, write-file, export, import, plots</td><td>filesystem, <code>torc</code></td></tr>
@@ -253,13 +253,12 @@ Torc Desktop parses this line to learn the port in local mode.</li>
 <tr><td>Info</td><td><code>/api/version</code>, <code>/api/user</code></td><td>torc-dash itself</td></tr>
 </tbody></table>
 </div>
-<h3 id="rest-proxy-and-authentication"><a class="header" href="#rest-proxy-and-authentication">REST proxy and authentication</a></h3>
-<p>The proxy forwards method, headers (except <code>Host</code>), and body to <code>&lt;api_url&gt;/&lt;path&gt;</code>. If torc-server
-requires a login, torc-dash reads <code>TORC_PASSWORD</code> (and <code>TORC_USERNAME</code>, defaulting to <code>USER</code>) at
-startup, exactly as the CLI does, and adds HTTP basic auth to proxied requests that don't already
-carry an <code>Authorization</code> header. The credentials are added only on requests to torc-server, never to
-other hosts that share the same HTTP client (such as the LLM provider). CLI subprocesses inherit the
-same environment variables, so they authenticate the same way.</p>
+<h3 id="torc-server-authentication"><a class="header" href="#torc-server-authentication">torc-server authentication</a></h3>
+<p>If torc-server requires a login, torc-dash reads <code>TORC_PASSWORD</code> (and <code>TORC_USERNAME</code>, defaulting to
+<code>USER</code>) at startup, exactly as the CLI does, and adds HTTP basic auth to its requests to
+torc-server. The credentials are added only on requests to torc-server, never to other hosts that
+share the same HTTP client (such as the LLM provider). CLI subprocesses inherit the same environment
+variables, so they authenticate the same way.</p>
 <h3 id="cli-delegation"><a class="header" href="#cli-delegation">CLI delegation</a></h3>
 <p><code>run_torc_command</code> runs <code>torc</code> with <code>TORC_API_URL</code> set to the dashboard's server and returns
 <code>{success, stdout, stderr, exit_code}</code>. Endpoints pass <code>-f json</code> where they parse the output. Inline
@@ -286,8 +285,8 @@ The UI says so and offers <strong>Cancel workflow</strong> instead.</p>
 <h3 id="spec-schema"><a class="header" href="#spec-schema">Spec schema</a></h3>
 <p><code>GET /api/workflow-schema</code> returns <code>workflow_spec_schema()</code>: a JSON Schema (draft 2020-12) generated
 with <code>schemars</code> from <code>WorkflowSpec</code> and the types it contains, with doc comments as descriptions.
-<code>torc workflows schema</code> prints the same document. Serving it from torc-dash keeps the editor's
-completion and lint in step with the torc version actually installed. See
+<code>torc workflows schema</code> prints the same document, for editors and other tools; the dashboard's own
+spec editor checks specs with the spec parser itself. See
 <a href="../../contributing.html#adding-workflow-spec-fields">Adding workflow spec fields</a>.</p>
 <h2 id="ai-chat"><a class="header" href="#ai-chat">AI chat</a></h2>
 <pre class="mermaid">sequenceDiagram
@@ -336,27 +335,27 @@ and the API requires a token (below). Remote access goes through an SSH tunnel, 
 port.</li>
 <li><strong>What a connection can do.</strong> Everything the owning user can: run <code>torc</code>, read and write files
 (<code>read-file</code>, <code>write-file</code>, export/import), and use their torc-server credentials.</li>
-<li><strong>Dashboard token.</strong> On TCP, <code>/api/*</code> and <code>/torc-service/*</code> require a secret, from
-<code>TORC_DASH_TOKEN</code> or generated per run and printed in the startup URL (<code>/?token=…</code>). The UI reads
-it from the URL once, keeps it in <code>localStorage</code> (per origin, so dashboards on other ports never
-see it; cookies would be sent to every port on <code>localhost</code>), and sends it as <code>X-Torc-Dash-Token</code>.
-<code>EventSource</code> cannot set headers, so streams pass <code>?token=</code>, which the middleware strips before
-the proxy forwards a request. Static UI routes are open so the page can load and report a missing
-token. Torc Desktop's local mode passes a fresh token by environment (never on the command line,
-where <code>ps</code> would show it). Sockets skip the check; <code>--no-token</code> disables it for deployments behind
-an authenticating proxy.</li>
+<li><strong>Dashboard token.</strong> On TCP, <code>/ui/*</code> and <code>/api/*</code> require a secret, from <code>TORC_DASH_TOKEN</code> or
+generated per run and printed in the startup URL (<code>/?token=…</code>). <code>shell.js</code> reads it from the URL
+once, keeps it in <code>localStorage</code> (per origin, so dashboards on other ports never see it; cookies
+would be sent to every port on <code>localhost</code>), and adds it as <code>X-Torc-Dash-Token</code> to every request
+Datastar makes. Downloads are navigations, which cannot set headers, so they pass <code>?token=</code>, which
+the middleware strips before the handler runs. The shell page (<code>/</code>) and static assets are open so
+the page can load and report a missing token; they contain no user data. Torc Desktop's local mode
+passes a fresh token by environment (never on the command line, where <code>ps</code> would show it). Sockets
+skip the check; <code>--no-token</code> disables it for deployments behind an authenticating proxy.</li>
 <li><strong>Cross-site requests.</strong> A middleware (<code>guard_requests</code>) checks every request before routing:
 <ul>
 <li><strong>Host allowlist.</strong> The <code>Host</code> header must name <code>localhost</code>, <code>127.0.0.1</code>, <code>[::1]</code>, the <code>--host</code>
 bind address when it is a specific name, or an entry in <code>--allowed-hosts</code>
 (<code>[dash] allowed_hosts</code>; <code>*</code> disables the check). A DNS-rebinding page reaches the dashboard
 under its own hostname, which the browser treats as same-origin; this check refuses it.</li>
-<li><strong>Fetch metadata.</strong> On <code>/api/*</code> and <code>/torc-service/*</code>, requests whose <code>Sec-Fetch-Site</code> header
-says they come from another site (<code>cross-site</code> or <code>same-site</code>, such as another port on
-<code>localhost</code>) are refused. This covers requests a page can make without a CORS preflight, such as
-<code>&lt;img src=".../api/cli/run-stream?mode=run"&gt;</code>. UI routes are exempt because opening the
-dashboard is a navigation, which Torc Desktop makes from its own <code>tauri://</code> page. Clients that
-don't send the header (curl, scripts, Torc Desktop's readiness probe) are unaffected.</li>
+<li><strong>Fetch metadata.</strong> On <code>/ui/*</code> and <code>/api/*</code>, requests whose <code>Sec-Fetch-Site</code> header says they
+come from another site (<code>cross-site</code> or <code>same-site</code>, such as another port on <code>localhost</code>) are
+refused. This covers requests a page can make without a CORS preflight, such as
+<code>&lt;img src=".../api/cli/run-stream?mode=run"&gt;</code>. The shell page (<code>/</code>) is exempt because opening
+the dashboard is a navigation, which Torc Desktop makes from its own <code>tauri://</code> page. Clients
+that don't send the header (curl, scripts, Torc Desktop's readiness probe) are unaffected.</li>
 <li>The JSON endpoints additionally require <code>Content-Type: application/json</code>, which forces a CORS
 preflight from other origins that torc-dash never approves, and the chat endpoints compare
 <code>Origin</code> with <code>Host</code>. These cover older browsers that don't send fetch metadata.</li>

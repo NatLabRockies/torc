@@ -340,10 +340,10 @@ wizard's last step, <strong>Edit as YAML</strong> does the same with the generat
 with their types and descriptions. After <code>key:</code>, fields with fixed values (such as
 <code>execution_config.mode</code> or booleans) list those values.</li>
 <li><strong>Hover</strong> a field name for its documentation.</li>
-<li><strong>Problems are underlined as you type</strong>: YAML syntax errors, unknown fields, missing required
-fields, and wrong value types. <strong>Validate</strong> runs the full server-side check
-(<code>torc create --dry-run</code>), which also catches problems the schema can't express, such as
-references to undefined jobs or files.</li>
+<li><strong>Problems are underlined as you type</strong> and listed below the editor (click one to jump to it):
+syntax errors, unknown fields, values outside a fixed set, wrong value types, and the spec checks
+of <code>torc create --dry-run</code>, such as references to undefined jobs or files. <strong>Validate</strong> shows the
+full dry-run report.</li>
 <li><strong>New from template</strong> starts from a blank spec or one of a few examples from <code>examples/yaml</code>
 (basics, parameter sweeps and pipelines, Slurm, retries), with a preview.</li>
 <li><strong>Insert</strong> adds a building block (job, parameterized job, file, resource requirements, Slurm
@@ -643,7 +643,7 @@ starts.</p>
 <h2 id="security-considerations"><a class="header" href="#security-considerations">Security Considerations</a></h2>
 <ol>
 <li><strong>Network Access</strong>: By default, binds to 127.0.0.1 (localhost only)</li>
-<li><strong>Dashboard token</strong>: On TCP, the API and torc-server proxy require a token, because anyone who
+<li><strong>Dashboard token</strong>: On TCP, the dashboard's views and API require a token, because anyone who
 can connect to the port (on a shared login node, every user) could otherwise act as you: run
 <code>torc</code>, write files, and use your torc-server login. torc-dash generates one and prints it in the
 startup URL, or takes a fixed one from the <code>TORC_DASH_TOKEN</code> environment variable (not printed;
@@ -703,13 +703,13 @@ settings from your computer's <code>[dash.chat]</code> config (see <a href="#ai-
 <ul>
 <li><strong>Axum web framework</strong> for HTTP server</li>
 <li><strong>Embedded static assets</strong>: the dashboard UI, built at compile time into the binary</li>
-<li><strong>API proxy</strong> to forward requests to torc-server</li>
 <li><strong>CLI integration</strong> for workflow operations</li>
 <li><strong>MCP client</strong> that spawns <code>torc-mcp-server</code> as a subprocess for AI Chat</li>
 </ul>
-<p>The UI is a Svelte and TypeScript app in <code>torc-dash/web/</code>, with typed API calls generated from the
-OpenAPI spec, Cytoscape.js for the dependency graph, and Plotly.js for resource charts (both loaded
-only when needed).</p>
+<p>The UI is rendered on the server in Rust and made interactive with Datastar, a small (about 33 KB)
+script embedded in the binary. The dependency graph and resource charts are drawn on the server as
+SVG, so the dashboard loads no charting or graph libraries and needs no internet access. The spec
+editor's CodeMirror bundle is also embedded, and loads only when the editor is first opened.</p>
 <h2 id="next-steps"><a class="header" href="#next-steps">Next Steps</a></h2>
 <ul>
 <li><a href="../../specialized/tools/dashboard-deployment.html">Dashboard Deployment Tutorial</a> - Detailed

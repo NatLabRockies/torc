@@ -464,17 +464,22 @@ clients are auto-generated. Ensure:</p>
 <li>Run <code>sync_openapi.sh clients</code> to regenerate clients</li>
 </ol>
 <h3 id="dashboard-torc-dash"><a class="header" href="#dashboard-torc-dash">Dashboard (torc-dash)</a></h3>
-<p><code>torc-dash</code> (<code>src/bin/torc-dash.rs</code>) is an Axum server that embeds the Svelte UI from
-<code>torc-dash/web/</code>. See <a href="./specialized/design/dashboard.html">Web Dashboard Design</a> and
+<p><code>torc-dash</code> (<code>src/bin/torc-dash.rs</code>) is an Axum server that renders its UI on the server with maud
+templates (<code>src/bin/torc-dash/ui/</code>), driven in the browser by Datastar. See
+<a href="./specialized/design/dashboard.html">Web Dashboard Design</a> and
 <a href="./specialized/design/dashboard-frontend.html">Dashboard Frontend Design</a>.</p>
 <p><strong>Dashboard Conventions:</strong></p>
 <ul>
-<li>Read torc-server data in the UI with the typed client through the <code>/torc-service</code> proxy; add a
-torc-dash endpoint only when the server API can't do the job.</li>
-<li>Put operations the CLI already implements behind <code>/api/cli/*</code> endpoints that run <code>torc</code> (see
-<code>run_torc_command</code>) rather than reimplementing them.</li>
-<li>Rebuild the UI (<code>npm run build</code>) and commit <code>torc-dash/static/app/</code> with any UI change.</li>
-<li>Run <code>npm run check</code> and <code>npm test</code> in <code>torc-dash/web/</code> for UI changes.</li>
+<li>No build step, and no JavaScript libraries beyond the two vendored ones: Datastar, and CodeMirror
+for the spec editor. Views are Rust functions returning maud <code>Markup</code>; interactivity is Datastar
+attributes. The hand-written scripts are <code>torc-dash/static/ui/shell.js</code> and, loaded with
+CodeMirror when the spec editor first opens, <code>editor.js</code>.</li>
+<li>Read torc-server data with <code>kit::get</code>/<code>kit::list_all</code> into <code>torc::models</code> types.</li>
+<li>Reuse operations the CLI already implements (the <code>/api/cli/*</code> handlers that run <code>torc</code>, see
+<code>run_torc_command</code>) by calling them in-process with <code>kit::call</code> rather than reimplementing them.</li>
+<li>Charts and graphs are server-rendered SVG that use the CSS color variables, so they follow the
+theme.</li>
+<li>Verify UI changes in a browser, in light and dark themes, with no console errors.</li>
 </ul>
 <h3 id="tui-terminal-user-interface"><a class="header" href="#tui-terminal-user-interface">TUI (Terminal User Interface)</a></h3>
 <p>The TUI uses <code>ratatui</code> with a component-based architecture:</p>

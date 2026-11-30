@@ -7783,10 +7783,10 @@ wizard's last step, <strong>Edit as YAML</strong> does the same with the generat
 with their types and descriptions. After <code>key:</code>, fields with fixed values (such as
 <code>execution_config.mode</code> or booleans) list those values.</li>
 <li><strong>Hover</strong> a field name for its documentation.</li>
-<li><strong>Problems are underlined as you type</strong>: YAML syntax errors, unknown fields, missing required
-fields, and wrong value types. <strong>Validate</strong> runs the full server-side check
-(<code>torc create --dry-run</code>), which also catches problems the schema can't express, such as
-references to undefined jobs or files.</li>
+<li><strong>Problems are underlined as you type</strong> and listed below the editor (click one to jump to it):
+syntax errors, unknown fields, values outside a fixed set, wrong value types, and the spec checks
+of <code>torc create --dry-run</code>, such as references to undefined jobs or files. <strong>Validate</strong> shows the
+full dry-run report.</li>
 <li><strong>New from template</strong> starts from a blank spec or one of a few examples from <code>examples/yaml</code>
 (basics, parameter sweeps and pipelines, Slurm, retries), with a preview.</li>
 <li><strong>Insert</strong> adds a building block (job, parameterized job, file, resource requirements, Slurm
@@ -8086,7 +8086,7 @@ starts.</p>
 <h2 id="security-considerations"><a class="header" href="#security-considerations">Security Considerations</a></h2>
 <ol>
 <li><strong>Network Access</strong>: By default, binds to 127.0.0.1 (localhost only)</li>
-<li><strong>Dashboard token</strong>: On TCP, the API and torc-server proxy require a token, because anyone who
+<li><strong>Dashboard token</strong>: On TCP, the dashboard's views and API require a token, because anyone who
 can connect to the port (on a shared login node, every user) could otherwise act as you: run
 <code>torc</code>, write files, and use your torc-server login. torc-dash generates one and prints it in the
 startup URL, or takes a fixed one from the <code>TORC_DASH_TOKEN</code> environment variable (not printed;
@@ -8146,13 +8146,13 @@ settings from your computer's <code>[dash.chat]</code> config (see <a href="core
 <ul>
 <li><strong>Axum web framework</strong> for HTTP server</li>
 <li><strong>Embedded static assets</strong>: the dashboard UI, built at compile time into the binary</li>
-<li><strong>API proxy</strong> to forward requests to torc-server</li>
 <li><strong>CLI integration</strong> for workflow operations</li>
 <li><strong>MCP client</strong> that spawns <code>torc-mcp-server</code> as a subprocess for AI Chat</li>
 </ul>
-<p>The UI is a Svelte and TypeScript app in <code>torc-dash/web/</code>, with typed API calls generated from the
-OpenAPI spec, Cytoscape.js for the dependency graph, and Plotly.js for resource charts (both loaded
-only when needed).</p>
+<p>The UI is rendered on the server in Rust and made interactive with Datastar, a small (about 33 KB)
+script embedded in the binary. The dependency graph and resource charts are drawn on the server as
+SVG, so the dashboard loads no charting or graph libraries and needs no internet access. The spec
+editor's CodeMirror bundle is also embedded, and loads only when the editor is first opened.</p>
 <h2 id="next-steps-12"><a class="header" href="#next-steps-12">Next Steps</a></h2>
 <ul>
 <li><a href="core/monitoring/../../specialized/tools/dashboard-deployment.html">Dashboard Deployment Tutorial</a> - Detailed
@@ -24193,9 +24193,9 @@ Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
 <li><a href="specialized/design/./client.html">Client Architecture</a> - Torc client design</li>
 <li><a href="specialized/design/./http-api.html">HTTP API Design</a> - REST API conventions and design principles</li>
 <li><a href="specialized/design/./workflow-actions.html">Workflow Actions</a> - Workflow action system</li>
-<li><a href="specialized/design/./dashboard.html">Web Dashboard Design</a> - torc-dash server: proxy, CLI delegation, AI chat,
-security model</li>
-<li><a href="specialized/design/./dashboard-frontend.html">Dashboard Frontend Design</a> - Svelte UI structure, state, spec editor</li>
+<li><a href="specialized/design/./dashboard.html">Web Dashboard Design</a> - torc-dash server: CLI delegation, AI chat, security model</li>
+<li><a href="specialized/design/./dashboard-frontend.html">Dashboard Frontend Design</a> - Server-rendered UI with Datastar:
+structure, state, conventions</li>
 <li><a href="specialized/design/./desktop.html">Torc Desktop Design</a> - Desktop app: SSH tunnel to a UNIX socket, askpass relay,
 session lifecycle</li>
 <li><a href="specialized/design/./server.html">Server API Handler</a> - Server implementation</li>
@@ -25073,7 +25073,8 @@ features. This page covers the server (<code>src/bin/torc-dash.rs</code>). The b
 <p>Users need a visual way to create, run, monitor, and debug workflows, often on HPC login nodes they
 reach only over SSH. The design goals:</p>
 <ul>
-<li><strong>One binary, no runtime dependencies.</strong> The UI is embedded; Node.js is needed only to change it.</li>
+<li><strong>One binary, no runtime dependencies.</strong> The UI is rendered by torc-dash itself; there is no
+JavaScript build step.</li>
 <li><strong>Same behavior as the CLI.</strong> Operations that the CLI already implements (create, run, submit,
 recover, ...) must not be reimplemented with subtly different semantics.</li>
 <li><strong>Safe on shared machines.</strong> A login node has many users; the dashboard must be reachable only by
@@ -25082,19 +25083,19 @@ its owner.</li>
 </ul>
 <h2 id="architecture-7"><a class="header" href="#architecture-7">Architecture</a></h2>
 <pre class="mermaid">flowchart LR
-    Browser[&quot;Browser / Torc Desktop&lt;br/&gt;(Svelte UI)&quot;] &lt;--&gt;|HTTP + SSE| Dash[&quot;torc-dash&quot;]
-    Dash &lt;--&gt;|&quot;proxy /torc-service/*&quot;| Server[&quot;torc-server&quot;]
+    Browser[&quot;Browser / Torc Desktop&lt;br/&gt;(Datastar)&quot;] &lt;--&gt;|HTTP + SSE| Dash[&quot;torc-dash&quot;]
+    Dash &lt;--&gt;|REST| Server[&quot;torc-server&quot;]
     Dash --&gt;|subprocess| CLI[&quot;torc CLI&quot;]
     Dash &lt;--&gt;|&quot;MCP over stdio&quot;| MCP[&quot;torc-mcp-server&quot;]
     Dash &lt;--&gt;|HTTPS| LLM[&quot;LLM provider&lt;br/&gt;(Anthropic, gateway, OpenAI, Ollama)&quot;]
     CLI --&gt; Server
     MCP --&gt; Server
 </pre>
-<p>torc-dash has five jobs:</p>
+<p>torc-dash has four jobs:</p>
 <ol>
-<li><strong>Serve the UI</strong>: the built Svelte app, embedded with <code>rust_embed</code> from <code>torc-dash/static/</code>.</li>
-<li><strong>Proxy the REST API</strong>: <code>/torc-service/*</code> is forwarded to torc-server unchanged, so the UI uses
-the OpenAPI-typed client directly.</li>
+<li><strong>Serve the UI</strong>: HTML rendered on the server (<code>src/bin/torc-dash/ui/</code>, <code>/ui/*</code> routes), with
+Datastar and styles embedded with <code>rust_embed</code> from <code>torc-dash/static/</code>. The views read
+torc-server's REST API from Rust; the browser never talks to torc-server.</li>
 <li><strong>Run CLI commands</strong>: <code>/api/cli/*</code> endpoints run <code>torc</code> as a subprocess for anything that
 involves files, multi-step logic, or long-running execution.</li>
 <li><strong>Manage a private torc-server</strong> in standalone mode.</li>
@@ -25120,8 +25121,7 @@ Torc Desktop parses this line to learn the port in local mode.</li>
 <h2 id="http-surface"><a class="header" href="#http-surface">HTTP surface</a></h2>
 <p>Routes are grouped by what backs them. The full list is the <code>Router::new()</code> block in <code>main</code>.</p>
 <div class="table-wrapper"><table><thead><tr><th>Group</th><th>Routes</th><th>Backed by</th></tr></thead><tbody>
-<tr><td>UI</td><td><code>/</code>, <code>/static/*</code></td><td>embedded assets</td></tr>
-<tr><td>REST proxy</td><td><code>/torc-service/*</code> (all methods)</td><td>torc-server</td></tr>
+<tr><td>UI</td><td><code>/</code>, <code>/static/*</code>, <code>/ui/*</code></td><td>server-rendered views</td></tr>
 <tr><td>Lifecycle</td><td><code>/api/cli/*</code>: create, validate, run, submit, cancel, ...</td><td><code>torc</code> subprocess</td></tr>
 <tr><td>Streaming</td><td><code>GET /api/cli/run-stream</code></td><td><code>torc run</code> / <code>watch</code> as SSE</td></tr>
 <tr><td>Files</td><td><code>/api/cli/*</code>: read-file, write-file, export, import, plots</td><td>filesystem, <code>torc</code></td></tr>
@@ -25132,13 +25132,12 @@ Torc Desktop parses this line to learn the port in local mode.</li>
 <tr><td>Info</td><td><code>/api/version</code>, <code>/api/user</code></td><td>torc-dash itself</td></tr>
 </tbody></table>
 </div>
-<h3 id="rest-proxy-and-authentication"><a class="header" href="#rest-proxy-and-authentication">REST proxy and authentication</a></h3>
-<p>The proxy forwards method, headers (except <code>Host</code>), and body to <code>&lt;api_url&gt;/&lt;path&gt;</code>. If torc-server
-requires a login, torc-dash reads <code>TORC_PASSWORD</code> (and <code>TORC_USERNAME</code>, defaulting to <code>USER</code>) at
-startup, exactly as the CLI does, and adds HTTP basic auth to proxied requests that don't already
-carry an <code>Authorization</code> header. The credentials are added only on requests to torc-server, never to
-other hosts that share the same HTTP client (such as the LLM provider). CLI subprocesses inherit the
-same environment variables, so they authenticate the same way.</p>
+<h3 id="torc-server-authentication"><a class="header" href="#torc-server-authentication">torc-server authentication</a></h3>
+<p>If torc-server requires a login, torc-dash reads <code>TORC_PASSWORD</code> (and <code>TORC_USERNAME</code>, defaulting to
+<code>USER</code>) at startup, exactly as the CLI does, and adds HTTP basic auth to its requests to
+torc-server. The credentials are added only on requests to torc-server, never to other hosts that
+share the same HTTP client (such as the LLM provider). CLI subprocesses inherit the same environment
+variables, so they authenticate the same way.</p>
 <h3 id="cli-delegation"><a class="header" href="#cli-delegation">CLI delegation</a></h3>
 <p><code>run_torc_command</code> runs <code>torc</code> with <code>TORC_API_URL</code> set to the dashboard's server and returns
 <code>{success, stdout, stderr, exit_code}</code>. Endpoints pass <code>-f json</code> where they parse the output. Inline
@@ -25165,8 +25164,8 @@ The UI says so and offers <strong>Cancel workflow</strong> instead.</p>
 <h3 id="spec-schema"><a class="header" href="#spec-schema">Spec schema</a></h3>
 <p><code>GET /api/workflow-schema</code> returns <code>workflow_spec_schema()</code>: a JSON Schema (draft 2020-12) generated
 with <code>schemars</code> from <code>WorkflowSpec</code> and the types it contains, with doc comments as descriptions.
-<code>torc workflows schema</code> prints the same document. Serving it from torc-dash keeps the editor's
-completion and lint in step with the torc version actually installed. See
+<code>torc workflows schema</code> prints the same document, for editors and other tools; the dashboard's own
+spec editor checks specs with the spec parser itself. See
 <a href="specialized/design/../../contributing.html#adding-workflow-spec-fields">Adding workflow spec fields</a>.</p>
 <h2 id="ai-chat"><a class="header" href="#ai-chat">AI chat</a></h2>
 <pre class="mermaid">sequenceDiagram
@@ -25215,27 +25214,27 @@ and the API requires a token (below). Remote access goes through an SSH tunnel, 
 port.</li>
 <li><strong>What a connection can do.</strong> Everything the owning user can: run <code>torc</code>, read and write files
 (<code>read-file</code>, <code>write-file</code>, export/import), and use their torc-server credentials.</li>
-<li><strong>Dashboard token.</strong> On TCP, <code>/api/*</code> and <code>/torc-service/*</code> require a secret, from
-<code>TORC_DASH_TOKEN</code> or generated per run and printed in the startup URL (<code>/?token=…</code>). The UI reads
-it from the URL once, keeps it in <code>localStorage</code> (per origin, so dashboards on other ports never
-see it; cookies would be sent to every port on <code>localhost</code>), and sends it as <code>X-Torc-Dash-Token</code>.
-<code>EventSource</code> cannot set headers, so streams pass <code>?token=</code>, which the middleware strips before
-the proxy forwards a request. Static UI routes are open so the page can load and report a missing
-token. Torc Desktop's local mode passes a fresh token by environment (never on the command line,
-where <code>ps</code> would show it). Sockets skip the check; <code>--no-token</code> disables it for deployments behind
-an authenticating proxy.</li>
+<li><strong>Dashboard token.</strong> On TCP, <code>/ui/*</code> and <code>/api/*</code> require a secret, from <code>TORC_DASH_TOKEN</code> or
+generated per run and printed in the startup URL (<code>/?token=…</code>). <code>shell.js</code> reads it from the URL
+once, keeps it in <code>localStorage</code> (per origin, so dashboards on other ports never see it; cookies
+would be sent to every port on <code>localhost</code>), and adds it as <code>X-Torc-Dash-Token</code> to every request
+Datastar makes. Downloads are navigations, which cannot set headers, so they pass <code>?token=</code>, which
+the middleware strips before the handler runs. The shell page (<code>/</code>) and static assets are open so
+the page can load and report a missing token; they contain no user data. Torc Desktop's local mode
+passes a fresh token by environment (never on the command line, where <code>ps</code> would show it). Sockets
+skip the check; <code>--no-token</code> disables it for deployments behind an authenticating proxy.</li>
 <li><strong>Cross-site requests.</strong> A middleware (<code>guard_requests</code>) checks every request before routing:
 <ul>
 <li><strong>Host allowlist.</strong> The <code>Host</code> header must name <code>localhost</code>, <code>127.0.0.1</code>, <code>[::1]</code>, the <code>--host</code>
 bind address when it is a specific name, or an entry in <code>--allowed-hosts</code>
 (<code>[dash] allowed_hosts</code>; <code>*</code> disables the check). A DNS-rebinding page reaches the dashboard
 under its own hostname, which the browser treats as same-origin; this check refuses it.</li>
-<li><strong>Fetch metadata.</strong> On <code>/api/*</code> and <code>/torc-service/*</code>, requests whose <code>Sec-Fetch-Site</code> header
-says they come from another site (<code>cross-site</code> or <code>same-site</code>, such as another port on
-<code>localhost</code>) are refused. This covers requests a page can make without a CORS preflight, such as
-<code>&lt;img src=".../api/cli/run-stream?mode=run"&gt;</code>. UI routes are exempt because opening the
-dashboard is a navigation, which Torc Desktop makes from its own <code>tauri://</code> page. Clients that
-don't send the header (curl, scripts, Torc Desktop's readiness probe) are unaffected.</li>
+<li><strong>Fetch metadata.</strong> On <code>/ui/*</code> and <code>/api/*</code>, requests whose <code>Sec-Fetch-Site</code> header says they
+come from another site (<code>cross-site</code> or <code>same-site</code>, such as another port on <code>localhost</code>) are
+refused. This covers requests a page can make without a CORS preflight, such as
+<code>&lt;img src=".../api/cli/run-stream?mode=run"&gt;</code>. The shell page (<code>/</code>) is exempt because opening
+the dashboard is a navigation, which Torc Desktop makes from its own <code>tauri://</code> page. Clients
+that don't send the header (curl, scripts, Torc Desktop's readiness probe) are unaffected.</li>
 <li>The JSON endpoints additionally require <code>Content-Type: application/json</code>, which forces a CORS
 preflight from other origins that torc-dash never approves, and the chat endpoints compare
 <code>Origin</code> with <code>Host</code>. These cover older browsers that don't send fetch metadata.</li>
@@ -25255,133 +25254,169 @@ from browser to server mid-response; turn-taking (read-only during a response) i
 matches how users work with the assistant.</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="dashboard-frontend-design"><a class="header" href="#dashboard-frontend-design">Dashboard Frontend Design</a></h1>
-<p>The torc-dash UI is a Svelte 5 + TypeScript single-page app in <code>torc-dash/web/</code>. This page explains
-how it is put together and the conventions to follow when changing it. The server it runs against is
-described in <a href="specialized/design/./dashboard.html">Web Dashboard Design</a>.</p>
-<h2 id="build-and-delivery"><a class="header" href="#build-and-delivery">Build and delivery</a></h2>
+<p>The torc-dash UI is rendered on the server in Rust (maud templates) and made interactive in the
+browser by <a href="https://data-star.dev">Datastar</a>, a small hypermedia library. This page explains how it
+is put together and the conventions to follow when changing it. The server it runs in is described
+in <a href="specialized/design/./dashboard.html">Web Dashboard Design</a>.</p>
+<h2 id="goals"><a class="header" href="#goals">Goals</a></h2>
 <ul>
-<li><code>npm run build</code> (Vite) writes the bundle to <code>torc-dash/static/app/</code>, which <code>torc-dash</code> embeds at
-compile time and serves at <code>/</code> (assets under <code>/static/app/</code>).</li>
-<li><strong>The built bundle is checked in</strong>, so building torc never needs Node.js. Any UI change is
-committed together with its rebuilt <code>static/app/</code>. Asset names are content-hashed, so a rebuild
-replaces files rather than editing them.</li>
-<li><code>npm run dev</code> serves the UI with hot reload and proxies <code>/api</code>, <code>/torc-service</code>, and
-<code>/static/images</code> to a running torc-dash (<code>TORC_DASH_URL</code>, default <code>http://127.0.0.1:8090</code>).</li>
-<li>Heavy libraries load on demand as separate chunks: Plotly (Resources), Cytoscape (Graph),
-marked/DOMPurify (chat Markdown), and the whole spec editor (CodeMirror, the YAML parser, the JSON
-Schema validator, templates). The main bundle stays near 275 KB.</li>
+<li><strong>Pure Rust, no build step.</strong> There is no Node.js toolchain or generated TypeScript client. The
+JavaScript is two vendored libraries, Datastar (about 33 KB) and CodeMirror (for the spec editor
+only), plus two short hand-written files: <code>shell.js</code> (preferences, the dashboard token, loading
+feedback, the action menu, keyboard shortcuts, and DOM helpers) and <code>editor.js</code> (the spec editor).</li>
+<li><strong>Light.</strong> Charts and the dependency graph are SVG drawn on the server, so the page loads no
+charting, graph, or Markdown libraries and works without internet access. CodeMirror (about 140 KB
+gzipped) loads only when the spec editor is opened.</li>
+<li><strong>One source of truth.</strong> State that matters lives on the server; the browser holds only UI state
+(filters, the open tab, the selected workflow).</li>
 </ul>
-<h2 id="structure"><a class="header" href="#structure">Structure</a></h2>
-<pre><code>src/
-  App.svelte            shell: sidebar, top bar, global shortcuts, auto-refresh, health check
-  app.css               design tokens (light/dark), shared classes, read-only syntax colors (.hl)
-  lib/
-    state.svelte.ts     global app state (`app`) and tab list
-    api/client.ts       typed torc-server client (openapi-fetch + generated schema.d.ts)
-    api/dash.ts         torc-dash endpoints (/api/*): dashGet, dashPost, cli()
-    highlight.ts        read-only YAML/JSON highlighting
-    ui/                 DataTable, Modal, toasts, confirm(), LogSearch, Icon, ...
-  features/&lt;tab&gt;/       one directory per tab or feature
-tests/                  Node checks run by `npm test`
+<h2 id="files-1"><a class="header" href="#files-1">Files</a></h2>
+<pre><code>src/bin/torc-dash/ui/
+  mod.rs          shell page, GET /ui/tab dispatch, tab list
+  kit.rs          shared building blocks (below)
+  workflows.rs    one module per tab or feature: routes() and, for tabs, view()
+  details*.rs  dag.rs  events.rs  debugging.rs  resources.rs  editor.rs  create*.rs
+  chat.rs  config.rs  wf_dialogs.rs  exec.rs
+torc-dash/static/ui/
+  datastar.js     vendored Datastar release (the version is in its first line)
+  codemirror.js   vendored CodeMirror bundle (versions in its first line; see below)
+  shell.js        hand-written: preferences, token, menus, shortcuts
+  editor.js       hand-written: the spec editor, loaded on first use
+  app.css         design tokens (light/dark, dark palettes) and shared component styles
+  &lt;feature&gt;.css   one stylesheet per feature module
 </code></pre>
-<p>Feature directories own their components and state. A feature that other tabs open (job details,
-file viewer, create-workflow modal) exposes a field on <code>app</code> (for example <code>app.jobDetailsId</code>) rather
-than being imported by those tabs.</p>
-<h2 id="state-and-data-loading"><a class="header" href="#state-and-data-loading">State and data loading</a></h2>
-<ul>
-<li><strong>Global state</strong> lives in <code>app</code> (<code>lib/state.svelte.ts</code>) as Svelte 5 runes: the current tab
-(mirrored in the URL hash), the selected workflow, theme, refresh interval, and modal triggers.</li>
-<li><strong>Feature state that must outlive a tab switch</strong> lives in module-level classes with rune fields:
-<code>execution</code> (run/watch output), <code>chat</code> and <code>specChat</code> (conversations), <code>draft</code> (the spec being
-edited), the event watcher.</li>
-<li><strong>Loading convention.</strong> A feature reloads in an <code>$effect</code> that reads <code>app.refreshTick</code> (and
-<code>app.workflowId</code> if relevant). The tick increments on manual refresh and on the auto-refresh
-timer, which pauses while the window is hidden. Keep showing the previous data while a refresh is
-in flight; show a loading state only when there is nothing to show.</li>
-<li><strong>Persistence.</strong> Preferences and conveniences use <code>localStorage</code> with <code>try</code>/<code>catch</code> around every
-access (it can be unavailable). Nothing that must not be lost lives only there. Saved items: the
-theme, selected workflow, refresh interval, editor draft, assistant panel state, and chat setup
-fields (never API keys).</li>
-</ul>
-<h2 id="talking-to-the-backend"><a class="header" href="#talking-to-the-backend">Talking to the backend</a></h2>
-<ul>
-<li><strong>torc-server REST</strong> goes through the proxy with the typed client:
-<code>unwrap(api.GET("/workflows/{id}", ...))</code>. Types come from <code>api/openapi.yaml</code> via
-<code>npm run gen:api</code>; <code>schema.d.ts</code> is generated and never edited. <code>listAll</code> pages through list
-endpoints.</li>
-<li><strong>torc-dash endpoints</strong> use <code>dashGet</code> / <code>dashPost</code>, or <code>cli(endpoint, body)</code>, which throws with
-the command's stderr when it fails. Request and response types are declared next to the feature
-that uses them.</li>
-<li><strong>Streams.</strong> Run/watch output uses <code>EventSource</code> on <code>/api/cli/run-stream</code>. Chat uses <code>fetch</code> on
-<code>POST /api/chat</code> and parses the SSE stream from the response body, since it needs a request body
-and cancellation through <code>AbortController</code>. Live workflow events come from torc-server's SSE
-stream through the proxy.</li>
-<li><strong>Errors</strong> surface as toasts; error toasts persist until dismissed.</li>
-</ul>
-<h2 id="spec-editor"><a class="header" href="#spec-editor">Spec editor</a></h2>
-<p>The editor tab (<code>features/editor/</code>) is a CodeMirror 6 YAML editor driven by the workflow-spec JSON
-Schema.</p>
-<pre class="mermaid">flowchart LR
-    Rust[&quot;WorkflowSpec&lt;br/&gt;(schemars)&quot;] --&gt; Endpoint[&quot;GET /api/workflow-schema&quot;]
-    Endpoint --&gt; Schema[&quot;SpecSchema&lt;br/&gt;(yamlSchema.ts)&quot;]
-    Schema --&gt; Complete[&quot;completion&quot;]
-    Schema --&gt; Hover[&quot;hover docs&quot;]
-    Schema --&gt; Lint[&quot;lint&quot;]
+<p><code>torc-dash/static/</code> is embedded in the binary with <code>rust_embed</code>.</p>
+<h2 id="how-a-request-flows"><a class="header" href="#how-a-request-flows">How a request flows</a></h2>
+<pre class="mermaid">sequenceDiagram
+    participant B as Browser (Datastar)
+    participant D as torc-dash
+    participant S as torc-server / torc CLI
+    B-&gt;&gt;D: GET / (shell: sidebar, top bar, empty slots)
+    B-&gt;&gt;D: GET /ui/tab (signals: $tab, $wf, $wfs.filter, ...)
+    D-&gt;&gt;S: REST calls, CLI handlers in-process
+    D--&gt;&gt;B: SSE: patch #topbar, #content, #conn
+    B-&gt;&gt;D: @post('/ui/wf/3/submit') on a click
+    D--&gt;&gt;B: SSE: toast, then a refresh of the tab
 </pre>
 <ul>
-<li><code>yamlSchema.ts</code> has no CodeMirror dependency, so it runs under Node in tests. Completion and hover
-compute the cursor's path (<code>jobs</code> → item → <code>resource_requirements</code>) from indentation rather than
-from a parse, so they work while the document is half typed. They follow <code>$ref</code>s and unwrap
-<code>Option</code> (<code>anyOf: [T, null]</code>). Block-style YAML only; flow collections get no completion.</li>
-<li>Lint parses with <code>yaml</code>, reports syntax errors, then validates with <code>@cfworker/json-schema</code>. The
-validator reports every level of nesting and both branches of each <code>anyOf</code>; lint keeps only the
-most specific error per location and rewrites it ("Unknown property", "Expected one of: ...").</li>
-<li><strong>Validate</strong> runs the server-side dry run (<code>/api/cli/validate</code>), which catches what a schema
-cannot, such as references to undefined jobs or files.</li>
-<li><code>cm.ts</code> wires the pieces into CodeMirror and themes it from the design tokens, so dark mode
-follows the app.</li>
-<li><strong>Templates</strong> are a curated allowlist of <code>examples/yaml</code> files (<code>templates.ts</code>), bundled as lazy
-chunks; only listed files are included. <strong>Snippets</strong> (<code>snippets.ts</code>) append a block to the end of
-its top-level section, matching the section's indentation.</li>
-<li><strong><code>draft</code></strong> holds the text and the file path on the torc-dash host. Every path that replaces the
-text goes through <code>draft.open()</code>, which asks before discarding unsaved edits.</li>
+<li><strong>The shell</strong> (<code>GET /</code>) persists for the whole session. It holds the sidebar, the top bar, and
+slots that features fill: <code>#content</code> (the current tab), <code>#modals</code>, <code>#menu</code>, <code>#exec</code> (run/watch
+output), and <code>#toasts</code>.</li>
+<li><strong>Tabs are hash routes</strong> (<code>#/details</code>). On a hash change the page sets <code>$tab</code> and calls
+<code>GET /ui/tab</code>, which runs the tab module's <code>view()</code> and patches the result into <code>#content</code>. The
+same call runs on Refresh, after actions (<code>Ui::refresh()</code>), and every <code>$refresh</code> seconds while the
+page is visible (<code>?auto=1</code>). Interactions inside a tab call <code>GET /ui/tab?content=1</code>, which patches
+only <code>#content</code> and skips the top bar, the workflow list, and the ping. Tab switches add <code>?nav=1</code>
+to cross-fade the new content in (<code>Ui::patch_animated</code>). The handler fetches the workflow list,
+the ping, and the tab's data concurrently.</li>
+<li><strong>Fetched lists are reused when the data can't have changed.</strong> <code>kit::list_all</code> keeps the last few
+lists it fetched, and the request's <code>kit::Fetch</code> policy decides whether to reuse one. Each tab's
+<code>RELOAD</code> (sorting, paging, filtering a table) adds <code>?reuse=1</code>; timed refreshes (<code>?auto=1</code>) keep
+lists over 10,000 rows; switching tabs reuses the workflow list for 15 seconds. Everything else,
+including a manual refresh and the refresh after an action, asks torc-server again. The cache key
+includes the query, so a filter sent to torc-server is a different list.</li>
+<li><strong>Patches morph.</strong> Datastar merges new HTML into elements with the same id, so re-rendering a
+whole tab keeps focus, typed text, scroll positions, and open <code>&lt;details&gt;</code>. Elements whose content
+the browser manages (log tails, the chat thread while streaming) are marked <code>data-ignore-morph</code>.</li>
+<li><strong>Signals</strong> are Datastar's reactive state, sent with every request. Globals live on <code>&lt;body&gt;</code>:
+<code>$tab</code>, <code>$wf</code>, <code>$refresh</code>, <code>$allUsers</code>, <code>$archived</code>, <code>$group</code>, <code>$outputDir</code>, <code>$theme</code>, <code>$palette</code>.
+<code>shell.js</code> saves them to localStorage. Each tab owns one namespace object (<code>$wfs</code>, <code>$details</code>,
+<code>$dag</code>, ...) declared with <code>data-signals__ifmissing</code> so re-renders don't reset it. Signals whose
+names start with <code>_</code> stay in the browser.</li>
 </ul>
-<h2 id="ai-conversations"><a class="header" href="#ai-conversations">AI conversations</a></h2>
-<p><code>ChatState</code> (<code>features/chat/chat.svelte.ts</code>) is one conversation: messages, streaming state, and the
-SSE parsing. There are two instances:</p>
+<h2 id="the-kit"><a class="header" href="#the-kit">The kit</a></h2>
+<p><code>ui/kit.rs</code> holds what every feature uses:</p>
 <ul>
-<li><code>chat</code> for the AI Chat tab, which sends the selected workflow ID as context.</li>
-<li><code>specChat</code> for the editor's Assistant panel. Its <code>spec</code> binding (set in <code>draft.svelte.ts</code>)
-supplies the buffer with each message and applies <code>spec_edit</code> events. While the editor is open,
-edits go through <code>SpecEditor.applyEdit()</code>, which makes each one its own undo step and selects it;
-otherwise they apply to <code>draft.text</code> directly.</li>
+<li><strong><code>Ui</code></strong>, the response type: a list of Datastar SSE events. <code>patch</code> (morph by id), <code>inner</code>,
+<code>append</code>, <code>remove</code>, <code>signals</code>, <code>script</code>, <code>toast</code>/<code>ok</code>/<code>err</code>, <code>modal</code>/<code>close_modal</code>, and <code>refresh</code>.
+<code>stream()</code> sends a series of <code>Ui</code>s over a long-lived response (run output, chat replies, live
+tails).</li>
+<li><strong><code>Sig&lt;T&gt;</code></strong>, an extractor that deserializes the request's signals into <code>T</code>; <code>G</code> holds the global
+ones and <code>ns()</code> reads one tab's namespace.</li>
+<li><strong>torc-server access</strong>: <code>get</code>, <code>api</code>, and <code>list_all</code> (pages through list endpoints and reuses
+recent lists, above) deserialize into <code>torc::models</code> types. torc-dash adds its torc-server login
+(basic auth) to these requests.</li>
+<li><strong><code>call</code></strong> invokes one of torc-dash's JSON handlers (<code>cli_*_handler</code>, chat, file and Slurm
+handlers) in-process and parses its reply, so the UI reuses the same code paths as the <code>/api/*</code>
+endpoints and the <code>torc</code> CLI. <code>op</code> runs a whitelisted CLI command through <code>build_op</code>.</li>
+<li><strong>Components</strong>: <code>Table</code> (server-side sort, filter, paging, and row selection), <code>modal</code>,
+<code>seg_tabs</code>, <code>filter_box</code>, <code>badge</code>/<code>status_badge</code>, <code>icon</code>, <code>kv</code>, <code>stats</code>, and formatters.</li>
 </ul>
-<p><code>ChatThread.svelte</code> renders either conversation. The provider is shared by both (it lives in
-torc-dash), so a successful setup in either place marks both available. The editor is read-only
-while <code>specChat.streaming</code>, which is what keeps the buffer consistent with torc-dash's copy (see
-<a href="specialized/design/./dashboard.html#ai-chat">AI chat</a>).</p>
-<h2 id="testing"><a class="header" href="#testing">Testing</a></h2>
+<h2 id="conventions"><a class="header" href="#conventions">Conventions</a></h2>
 <ul>
-<li><code>npm run check</code>: svelte-check (types and Svelte diagnostics).</li>
-<li><code>npm test</code>: Node checks with <code>--experimental-strip-types</code>, so tested modules must avoid
-TypeScript-only runtime syntax such as parameter properties. <code>highlight.check.ts</code> covers the
-read-only highlighters; <code>editor.check.ts</code> covers completion paths, hover, lint, snippet placement,
-and validates every <code>examples/yaml</code> spec against the schema from <code>torc workflows schema</code> (it runs
-<code>cargo</code>).</li>
-<li>CI (<code>.github/workflows/dashboard.yml</code>) runs both, then rebuilds the bundle and fails if
-<code>torc-dash/static/app/</code> differs from what is committed.</li>
-<li>UI behavior is verified by driving a running torc-dash in a browser; there is no browser test
-suite in the repository.</li>
+<li>Put new routes under <code>/ui/</code>; the token guard covers them. A feature that other tabs open exposes a
+URL rather than a function: <code>GET /ui/job/{id}</code> (job details), <code>GET /ui/file?path=</code> (file viewer),
+<code>GET /ui/create/open</code>, <code>GET /ui/wf/{id}/&lt;dialog&gt;</code>, <code>POST /ui/exec/{id}/{mode}</code>.</li>
+<li>Every click must show a response at once, even over an SSH tunnel. <code>shell.js</code> shows a progress bar
+for any request slower than 120 ms, and a dimmed backdrop with a spinner while a dialog loads. A
+new dialog route must be added to <code>MODAL_ROUTES</code> in <code>shell.js</code>; a background request (polling,
+checks while typing) to <code>QUIET</code>.</li>
+<li>Keep JavaScript in attributes to one expression: signal assignments and a call. Anything that
+works with the DOM (observers, clipboard, pointer handling, drag and drop) goes in a named
+function in <code>shell.js</code> (<code>torcCopy</code>, <code>torcFollow</code>, <code>torcDrop</code>, <code>torcDag</code>, ...), where it can be
+read and syntax-checked. Pass signals as arguments (<code>torcDag.wheel(evt, el, $_dag)</code>); a signal
+object passed this way can be assigned to.</li>
+<li>Simple confirmations use the browser's <code>confirm()</code>. Multi-step ones (initialize with missing
+files, delete selected) are dialogs the server returns.</li>
+<li>When a response removes the element that sent the request (closing a dialog), send signal patches
+before that element patch: Datastar stops reading a response whose initiating element is gone.</li>
+<li>Colors come from CSS variables, including in SVG, so everything follows the theme.</li>
+<li>Keep markup per row small: tables can show thousands of rows a page, and job lists can hold 100k.</li>
+<li><code>tests/test_dash_ui.rs</code> renders every tab, Details sub-tab, and dialog against a real torc-server.
+Add new tabs and dialogs to it.</li>
+<li>Verify UI changes in a browser, in light and dark themes, with no console errors.</li>
 </ul>
+<h2 id="notable-features"><a class="header" href="#notable-features">Notable features</a></h2>
+<ul>
+<li><strong>Spec editor.</strong> CodeMirror, with syntax highlighting, folding, search, and lint marks. The text
+stays in <code>$editor.text</code>: a hidden text area bound to the signal carries edits both ways, so
+templates, opened files, and the assistant's edits replace the editor's text like any other signal
+patch. The editing intelligence is on the server: <code>/ui/editor/lint</code> runs the real spec parser and
+dry-run validation plus schema checks (unknown keys, values outside an enum), which also fill the
+problem list below the editor; <code>/ui/editor/complete</code> and <code>/ui/editor/hover</code> (YAML) read the
+<code>schemars</code> schema of <code>WorkflowSpec</code> in <code>ui/spec_schema.rs</code>, finding the cursor's place from
+indentation so they work on half-typed text. Templates come from <code>examples/yaml</code>, and snippets
+insert into the right section. The draft is kept in localStorage.</li>
+<li><strong>Dependency graph.</strong> Laid out on the server with <code>rust-sugiyama</code>, one connected component at a
+time, then drawn as SVG with pan and zoom. Layouts are cached, so auto-refresh doesn't redo them.</li>
+<li><strong>Resource charts.</strong> Plot data from <code>torc plot-resources</code> and live samples are drawn as SVG line
+and bar charts. Each point carries its hover text in <code>data-</code> attributes; <code>shell.js</code> shows the
+values of every series nearest the pointer in one tooltip, as Plotly's unified hover did.</li>
+<li><strong>AI chat.</strong> Conversations are kept on the server, keyed by an id the page generates, so a reply
+keeps streaming across tab switches. Markdown is rendered with <code>pulldown-cmark</code>, dropping raw
+HTML.</li>
+<li><strong>Run/watch output.</strong> <code>POST /ui/exec/{id}/{mode}</code> opens the panel, which streams <code>torc run</code> or
+<code>torc watch</code> output. Closing the stream ends a watch; a run keeps going.</li>
+</ul>
+<h2 id="updating-vendored-libraries"><a class="header" href="#updating-vendored-libraries">Updating vendored libraries</a></h2>
+<p><code>datastar.js</code> is the release file from the Datastar repository. <code>codemirror.js</code> is a bundle of the
+CodeMirror packages <code>editor.js</code> imports, made once with Node.js outside the repository:</p>
+<pre><code class="language-bash">npm i esbuild codemirror @codemirror/{view,state,lang-yaml,lang-json,autocomplete,lint,language,commands} @lezer/highlight
+cat &gt; entry.js &lt;&lt;'EOF'
+export { basicSetup } from "codemirror";
+export { EditorView, keymap, hoverTooltip } from "@codemirror/view";
+export { EditorState, Compartment } from "@codemirror/state";
+export { yaml } from "@codemirror/lang-yaml";
+export { json } from "@codemirror/lang-json";
+export { autocompletion, insertCompletionText, pickedCompletion } from "@codemirror/autocomplete";
+export { linter, lintGutter, forceLinting } from "@codemirror/lint";
+export { HighlightStyle, syntaxHighlighting, indentUnit } from "@codemirror/language";
+export { indentWithTab } from "@codemirror/commands";
+export { tags } from "@lezer/highlight";
+EOF
+npx esbuild entry.js --bundle --format=esm --minify --legal-comments=none \
+  --banner:js="// CodeMirror 6 (&lt;package versions&gt;), MIT. Rebuild: see docs/src/specialized/design/dashboard-frontend.md." \
+  --outfile=torc-dash/static/ui/codemirror.js
+</code></pre>
 <h2 id="alternatives-considered-1"><a class="header" href="#alternatives-considered-1">Alternatives considered</a></h2>
 <ul>
-<li><strong>Monaco</strong> instead of CodeMirror: heavier, harder to theme from CSS variables, and its YAML
-support needs a language server.</li>
-<li><strong><code>codemirror-json-schema</code></strong>: would pull in <code>shiki</code> (a large syntax-highlighting library) to
-render hover text, and validates with an older JSON Schema draft. The schema glue is about 250
-lines here.</li>
-<li><strong>Not checking in the bundle</strong>: would make Node.js a build dependency of every torc build,
-including on HPC systems.</li>
+<li><strong>The previous Svelte + TypeScript app.</strong> Richer client-side widgets (Plotly zoom, draggable graph
+nodes), but it needed Node.js to change and a checked-in 6 MB bundle, duplicated validation that
+the Rust spec parser already does, and kept a second copy of state in the browser.</li>
+<li><strong>A plain <code>&lt;textarea&gt;</code> for the spec editor.</strong> No library, but no highlighting, completion, or
+inline errors, which made the editor clearly worse than the Svelte app's.</li>
+<li><strong>A native GPU UI (gpui).</strong> Pure Rust, but it can't be served through an SSH tunnel to a browser
+or the Torc Desktop webview, which is how the dashboard reaches HPC login nodes.</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="torc-desktop-design"><a class="header" href="#torc-desktop-design">Torc Desktop Design</a></h1>
 <p>Torc Desktop (<code>torc-desktop/</code>) is a native app that runs the torc-dash UI in its own window, with
@@ -25409,9 +25444,10 @@ SSH tunnel, and remembering to stop everything afterwards. The goals:</p>
         Dash --&gt; Server[&quot;torc-server&lt;br/&gt;(shared or private)&quot;]
     end
 </pre>
-<p>The connect page (<code>src/App.svelte</code>) collects the target and calls the <code>connect</code> command in
-<code>src-tauri/src/main.rs</code>, which starts the session, waits for the dashboard, and navigates the window
-to it. From then on the window shows torc-dash's own UI.</p>
+<p>The connect page (<code>ui/index.html</code>, a static form with a short script that uses Tauri's global API)
+collects the target and calls the <code>connect</code> command in <code>src-tauri/src/main.rs</code>, which starts the
+session, waits for the dashboard, and navigates the window to it. From then on the window shows
+torc-dash's own UI.</p>
 <h2 id="remote-mode"><a class="header" href="#remote-mode">Remote mode</a></h2>
 <p><code>ssh_command</code> runs the system <code>ssh</code> with:</p>
 <ul>
@@ -25506,20 +25542,21 @@ WebKitGTK show their own pickers.</p>
 <p>The dashboard notifies with the Web Notification API. tauri-plugin-notification injects a
 <code>window.Notification</code> polyfill into every page that sends it to the OS. The <code>dashboard</code> capability
 lets the remote origin <code>http://127.0.0.1:*</code> call only the plugin's permission and notify commands;
-it gets no other IPC.</p>
+it gets no other IPC. <code>app.withGlobalTauri</code> (which the connect page needs, having no bundler) also
+defines <code>window.__TAURI__</code> in the dashboard, but capabilities, not that object, decide what a page
+may call, so this grants nothing more.</p>
 <h2 id="build-and-distribution"><a class="header" href="#build-and-distribution">Build and distribution</a></h2>
 <ul>
-<li>CI (<code>.github/workflows/dashboard.yml</code>) type-checks the connect page and runs <code>cargo fmt</code>, clippy,
-and the unit tests on macOS for every pull request.</li>
+<li>CI (<code>.github/workflows/dashboard.yml</code>) runs <code>cargo fmt</code>, clippy, and the unit tests on macOS for
+every pull request.</li>
 <li>Tagged releases (<code>.github/workflows/release.yml</code>) build installers on each OS: a <code>.dmg</code> for macOS
 on Apple Silicon, an <code>.AppImage</code> and a <code>.deb</code> for Linux x86_64 (built on Ubuntu 22.04 for older
-glibc), and <code>.msi</code> and NSIS <code>.exe</code> installers for Windows x64. They are attached to the GitHub
-release.</li>
+glibc), and <code>.msi</code> and NSIS <code>.exe</code> installers for Windows x64, using the Tauri CLI installed with
+<code>cargo install</code>. They are attached to the GitHub release. No Node.js is involved.</li>
 <li>The macOS app is ad-hoc signed (<code>signingIdentity: "-"</code>), not signed with a Developer ID or
 notarized, so users clear the quarantine flag once after downloading (see the README).</li>
 <li>The app's version follows torc's. <code>tauri.conf.json</code> has no version, so Tauri uses
-<code>src-tauri/Cargo.toml</code>, which <code>cargo release</code> updates along with <code>package.json</code> and the lock files
-(<code>release.toml</code>).</li>
+<code>src-tauri/Cargo.toml</code>, which <code>cargo release</code> updates along with its lock file (<code>release.toml</code>).</li>
 </ul>
 <h2 id="alternatives-considered-2"><a class="header" href="#alternatives-considered-2">Alternatives considered</a></h2>
 <ul>
@@ -28163,8 +28200,8 @@ sqlx migrate revert --source torc-server/migrations
 <h3 id="adding-workflow-spec-fields"><a class="header" href="#adding-workflow-spec-fields">Adding Workflow Spec Fields</a></h3>
 <p>The workflow spec types in <code>src/client/workflow_spec.rs</code> (and the <code>src/models.rs</code> types they embed,
 such as <code>ExecutionConfig</code>) derive <code>schemars::JsonSchema</code>. The generated schema drives
-<code>torc workflows schema</code> and the dashboard spec editor's completion, hover docs, and lint. When you
-add or change a field:</p>
+<code>torc workflows schema</code>, which editors use for completion, hover docs, and lint. When you add or
+change a field:</p>
 <ul>
 <li><strong>Write a doc comment.</strong> It becomes the field's description in completion and hover.</li>
 <li><strong>Derive <code>JsonSchema</code> on new types</strong> with
@@ -28172,9 +28209,7 @@ add or change a field:</p>
 contains a type without it.</li>
 <li><strong>Custom deserialization needs a matching schema.</strong> If a field uses <code>deserialize_with</code> and accepts
 more shapes than its Rust type, add <code>#[cfg_attr(feature = "client", schemars(with = ...))]</code> (see
-<code>ParameterValueSchema</code> for parameter maps). Otherwise the editor flags valid specs.</li>
-<li><strong>Run the dashboard checks:</strong> <code>cd torc-dash/web &amp;&amp; npm ci &amp;&amp; npm test</code>. They validate every
-<code>examples/yaml</code> spec against the schema from your build.</li>
+<code>ParameterValueSchema</code> for parameter maps). Otherwise editors flag valid specs.</li>
 </ul>
 <h2 id="submitting-changes"><a class="header" href="#submitting-changes">Submitting Changes</a></h2>
 <ol>
@@ -28322,7 +28357,7 @@ the script.</p>
 <li>Workflow templates and libraries</li>
 <li>Integration with external systems</li>
 </ul>
-<h3 id="testing-1"><a class="header" href="#testing-1">Testing</a></h3>
+<h3 id="testing"><a class="header" href="#testing">Testing</a></h3>
 <ul>
 <li>Additional integration tests</li>
 <li>Performance benchmarks</li>
@@ -28618,17 +28653,22 @@ clients are auto-generated. Ensure:</p>
 <li>Run <code>sync_openapi.sh clients</code> to regenerate clients</li>
 </ol>
 <h3 id="dashboard-torc-dash"><a class="header" href="#dashboard-torc-dash">Dashboard (torc-dash)</a></h3>
-<p><code>torc-dash</code> (<code>src/bin/torc-dash.rs</code>) is an Axum server that embeds the Svelte UI from
-<code>torc-dash/web/</code>. See <a href="./specialized/design/dashboard.html">Web Dashboard Design</a> and
+<p><code>torc-dash</code> (<code>src/bin/torc-dash.rs</code>) is an Axum server that renders its UI on the server with maud
+templates (<code>src/bin/torc-dash/ui/</code>), driven in the browser by Datastar. See
+<a href="./specialized/design/dashboard.html">Web Dashboard Design</a> and
 <a href="./specialized/design/dashboard-frontend.html">Dashboard Frontend Design</a>.</p>
 <p><strong>Dashboard Conventions:</strong></p>
 <ul>
-<li>Read torc-server data in the UI with the typed client through the <code>/torc-service</code> proxy; add a
-torc-dash endpoint only when the server API can't do the job.</li>
-<li>Put operations the CLI already implements behind <code>/api/cli/*</code> endpoints that run <code>torc</code> (see
-<code>run_torc_command</code>) rather than reimplementing them.</li>
-<li>Rebuild the UI (<code>npm run build</code>) and commit <code>torc-dash/static/app/</code> with any UI change.</li>
-<li>Run <code>npm run check</code> and <code>npm test</code> in <code>torc-dash/web/</code> for UI changes.</li>
+<li>No build step, and no JavaScript libraries beyond the two vendored ones: Datastar, and CodeMirror
+for the spec editor. Views are Rust functions returning maud <code>Markup</code>; interactivity is Datastar
+attributes. The hand-written scripts are <code>torc-dash/static/ui/shell.js</code> and, loaded with
+CodeMirror when the spec editor first opens, <code>editor.js</code>.</li>
+<li>Read torc-server data with <code>kit::get</code>/<code>kit::list_all</code> into <code>torc::models</code> types.</li>
+<li>Reuse operations the CLI already implements (the <code>/api/cli/*</code> handlers that run <code>torc</code>, see
+<code>run_torc_command</code>) by calling them in-process with <code>kit::call</code> rather than reimplementing them.</li>
+<li>Charts and graphs are server-rendered SVG that use the CSS color variables, so they follow the
+theme.</li>
+<li>Verify UI changes in a browser, in light and dark themes, with no console errors.</li>
 </ul>
 <h3 id="tui-terminal-user-interface-1"><a class="header" href="#tui-terminal-user-interface-1">TUI (Terminal User Interface)</a></h3>
 <p>The TUI uses <code>ratatui</code> with a component-based architecture:</p>
