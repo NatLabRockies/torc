@@ -8,16 +8,32 @@
 //! - Resource monitoring integration
 //! - Exit code capture including signal-based terminations
 //!
+//! # Process Tree
+//!
+//! On Unix, a job that runs directly (not through `srun`) is started in its own session and
+//! process group. A signal to the group reaches the shell and everything it started, such as
+//! an MPI launcher and its ranks, and the job has no controlling terminal. A job is complete
+//! only when its whole process tree is gone:
+//!
+//! - **`request_stop()`** sends the termination signal to the tree and sets a deadline for
+//!   SIGKILL. It does not block; **`check_status()`** sends SIGKILL at the deadline and
+//!   completes the job once no process of the tree is left.
+//! - When a job exits by itself, processes it left behind get the grace period to finish
+//!   and are then stopped the same way. The job keeps its own result.
+//!
+//! Descendants that left the group (a launcher may put each rank in a group of its own) are
+//! found by the job's session and by following parent PIDs, right after the group was
+//! signaled. A process that left the session and whose parent is gone by then (a daemon) is
+//! not found and survives.
+//!
 //! # Termination Signals
 //!
-//! On Unix systems, the module supports two termination methods:
+//! The following methods send one signal and do not track the process tree:
 //!
-//! - **`terminate()`** / **`send_sigterm()`**: Sends SIGTERM to the process, allowing it
-//!   to perform cleanup before exiting. The process should handle SIGTERM and exit
-//!   gracefully within a reasonable time.
+//! - **`terminate()`** / **`send_sigterm()`**: Sends SIGTERM, allowing the job to perform
+//!   cleanup before exiting.
 //!
-//! - **`cancel()`**: Sends SIGKILL to immediately terminate the process. No cleanup
-//!   is performed.
+//! - **`cancel()`**: Sends SIGKILL. No cleanup is performed.
 //!
 //! On non-Unix systems, both methods result in immediate process termination.
 //!
@@ -35,11 +51,143 @@ use crate::models::{
 use chrono::{DateTime, Utc};
 use log::{self, debug, error, info, warn};
 use std::collections::HashMap;
+#[cfg(unix)]
+use std::collections::HashSet;
 use std::fs::File;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 const JOB_STDIO_DIR: &str = "job_stdio";
+
+/// Why a job is being stopped. The job runner uses it to set the result of the job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    /// The workflow was canceled.
+    Cancel,
+    /// The runner reached its end time.
+    Timeout,
+    /// The job exceeded its memory limit.
+    Oom,
+    /// The runner is shutting down.
+    Shutdown,
+}
+
+/// State of stopping a job's process tree. See [`AsyncCliCommand::request_stop`].
+#[derive(Default)]
+struct Teardown {
+    /// Set when a stop was requested. `None` while the job runs and when it exits by itself.
+    reason: Option<StopReason>,
+    /// When to send SIGKILL. `None` never sends it.
+    kill_at: Option<Instant>,
+    /// When SIGKILL was sent.
+    killed_at: Option<Instant>,
+    /// True if SIGKILL was sent while the job process was still running.
+    force_killed: bool,
+    /// Descendants outside the job's process group, as PID and start time. The start time
+    /// tells a tracked process from a later one that reuses its PID.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    escaped: HashMap<u32, u64>,
+    /// Signal that the descendants outside the job's process group still have to get.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    escaped_signal: Option<i32>,
+    /// When the job process was first seen to have exited by itself with processes left.
+    exited_at: Option<Instant>,
+    /// True once the processes that the job left behind were told to stop.
+    leftovers_stopped: bool,
+    /// Number of checks that found the tree still alive after the job process exited or
+    /// SIGKILL was sent. Sets the poll backoff.
+    checks: u32,
+    /// When the last warning about a tree that survives SIGKILL was logged.
+    warned_at: Option<Instant>,
+}
+
+/// Shortest and longest wait between two checks of a process tree that is being stopped.
+/// The wait doubles from the shortest to the longest.
+// ponytail: a tree that survives SIGKILL is checked every second for as long as it lives,
+// and the runner's main loop polls the server at that rate. Grow the cap if that matters.
+const STOP_CHECK_MIN: Duration = Duration::from_millis(50);
+const STOP_CHECK_MAX: Duration = Duration::from_secs(1);
+
+/// How long after SIGKILL, and how often, to warn that the process tree is still running.
+const STOP_WARN_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Map a signal name to its number. Returns `None` for an unknown name.
+#[cfg(unix)]
+fn signal_number(signal_name: &str) -> Option<libc::c_int> {
+    match signal_name {
+        "SIGTERM" | "TERM" => Some(libc::SIGTERM),
+        "SIGINT" | "INT" => Some(libc::SIGINT),
+        "SIGUSR1" | "USR1" => Some(libc::SIGUSR1),
+        "SIGUSR2" | "USR2" => Some(libc::SIGUSR2),
+        "SIGHUP" | "HUP" => Some(libc::SIGHUP),
+        "SIGKILL" | "KILL" => Some(libc::SIGKILL),
+        _ => None,
+    }
+}
+
+/// The earlier of two optional points in time.
+fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// The processes of this host, listed on first use.
+///
+/// Stopping a job needs the list to find the job's descendants and to tell whether its
+/// process group still has a running member. Listing is the expensive part, so the job
+/// runner shares one table between all jobs of a pass.
+#[derive(Default)]
+pub struct ProcessTable {
+    #[cfg(unix)]
+    snapshot: Option<ProcessSnapshot>,
+}
+
+#[cfg(unix)]
+struct ProcessSnapshot {
+    /// The processes with their parent, start time and status.
+    sys: sysinfo::System,
+    /// The process groups that have a member which is not a zombie.
+    running_groups: HashSet<libc::pid_t>,
+    /// The members of each session.
+    sessions: HashMap<libc::pid_t, Vec<sysinfo::Pid>>,
+}
+
+#[cfg(unix)]
+impl ProcessTable {
+    fn snapshot(&mut self) -> &ProcessSnapshot {
+        self.snapshot.get_or_insert_with(|| {
+            use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
+
+            let mut sys = System::new();
+            // `nothing()` still lists threads as processes on Linux.
+            sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::nothing().without_tasks(),
+            );
+            let running_groups = sys
+                .processes()
+                .iter()
+                .filter(|(_, process)| process.status() != ProcessStatus::Zombie)
+                .map(|(pid, _)| unsafe { libc::getpgid(pid.as_u32() as libc::pid_t) })
+                .filter(|pgid| *pgid != -1)
+                .collect();
+            let mut sessions: HashMap<libc::pid_t, Vec<sysinfo::Pid>> = HashMap::new();
+            for pid in sys.processes().keys() {
+                let sid = unsafe { libc::getsid(pid.as_u32() as libc::pid_t) };
+                sessions.entry(sid).or_default().push(*pid);
+            }
+            ProcessSnapshot {
+                sys,
+                running_groups,
+                sessions,
+            }
+        })
+    }
+}
 
 /// Parameters for building an srun command.
 struct SrunParams<'a> {
@@ -175,6 +323,17 @@ pub struct AsyncCliCommand {
     pub output_files: Option<Vec<OutputFileStat>>,
     handle: Option<Child>,
     pid: Option<u32>,
+    /// Process group of the job. Set on Unix when the job runs directly; `None` for `srun`,
+    /// which stays in the runner's group.
+    pgid: Option<i32>,
+    /// Return code of the job process, set when it has exited and was reaped. The job
+    /// completes later, when its process tree is gone.
+    exit_code: Option<i64>,
+    teardown: Teardown,
+    /// Signal and grace period used to stop what the job leaves behind when it exits by
+    /// itself. See [`AsyncCliCommand::set_termination`].
+    stop_signal: String,
+    stop_grace: Duration,
     pub is_running: bool,
     start_time: DateTime<Utc>,
     completion_time: Option<DateTime<Utc>>,
@@ -203,6 +362,13 @@ impl AsyncCliCommand {
             output_files: None,
             handle: None,
             pid: None,
+            pgid: None,
+            exit_code: None,
+            teardown: Teardown::default(),
+            stop_signal: "SIGTERM".to_string(),
+            stop_grace: Duration::from_secs(
+                crate::models::ExecutionConfig::DEFAULT_SIGTERM_LEAD_SECONDS as u64,
+            ),
             is_running: false,
             start_time: Utc::now(),
             completion_time: None,
@@ -350,6 +516,25 @@ impl AsyncCliCommand {
             // Local execution — use the standard shell wrapper
             let mut shell = crate::client::utils::shell_command();
             shell.arg(&command_str);
+            // The job gets a session of its own. It leads a new process group, so a signal
+            // to the group reaches everything it started. It has no controlling terminal: a
+            // job in a background group of the runner's terminal would be stopped by the
+            // kernel when it reads the terminal or changes its settings. So it gets no
+            // terminal input.
+            shell.stdin(Stdio::null());
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                // `setsid` is async-signal-safe, as `pre_exec` requires.
+                unsafe {
+                    shell.pre_exec(|| {
+                        if libc::setsid() == -1 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+            }
             shell
         };
 
@@ -378,16 +563,24 @@ impl AsyncCliCommand {
             cmd.env("TORC_WORKFLOW_SUBMISSION_DIR", dir);
         }
 
+        // Taken before the spawn: the job can be running before `spawn()` returns, and the
+        // execution time must not come out shorter than the job ran.
+        let start_time = Utc::now();
         let child = cmd.stdout(stdout_stdio).stderr(stderr_stdio).spawn()?;
 
         let pid = child.id();
         self.pid = Some(pid);
+        #[cfg(unix)]
+        if slurm_job_id.is_none() {
+            // The job process leads its session and group, so the group ID is its PID.
+            self.pgid = Some(pid as libc::pid_t);
+        }
         self.handle = Some(child);
         self.workflow_id = Some(workflow_id);
         self.run_id = Some(run_id);
         self.attempt_id = Some(attempt_id);
         self.is_running = true;
-        self.start_time = Utc::now();
+        self.start_time = start_time;
         self.status = JobStatus::Running;
 
         // Start resource monitoring if enabled.
@@ -449,32 +642,355 @@ impl AsyncCliCommand {
         Ok(())
     }
 
+    /// Set the signal and the grace period for the processes that the job leaves behind when
+    /// it exits by itself: they get `grace` to finish, then `signal_name`, then SIGKILL after
+    /// another `grace`. Defaults to SIGTERM and 30 seconds.
+    pub fn set_termination(&mut self, signal_name: &str, grace: Duration) {
+        self.stop_signal = signal_name.to_string();
+        self.stop_grace = grace;
+    }
+
     pub fn check_status(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        self.check_status_with(&mut ProcessTable::default())
+    }
+
+    /// [`check_status()`] for a caller that checks several jobs in one pass.
+    pub fn check_status_with(
+        &mut self,
+        processes: &mut ProcessTable,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         if !self.is_running || self.handle.is_none() {
             return Ok(());
         }
 
-        if let Some(ref mut child) = self.handle {
-            match child.try_wait()? {
-                None => {
-                    // Process is still running
-                }
-                Some(exit_status) => {
-                    let return_code = exit_status_to_return_code(&exit_status);
-                    let status = if return_code == 0 {
-                        JobStatus::Completed
-                    } else {
-                        JobStatus::Failed
-                    };
-                    return match self.handle_completion(return_code, status) {
-                        Ok(_) => Ok(()),
-                        Err(e) => Err(e),
-                    };
+        self.reap()?;
+        self.signal_escaped_descendants(processes);
+
+        // Check the tree before sending a signal: once the job process is reaped and its
+        // group is empty, the group ID can be given to another process.
+        if self.exit_code.is_none() || self.tree_is_alive(processes) {
+            let now = Instant::now();
+            // The job exited by itself and left processes behind, for example one that
+            // still writes its output. They get the grace period to finish.
+            if self.exit_code.is_some() && self.teardown.reason.is_none() {
+                let exited_at = *self.teardown.exited_at.get_or_insert(now);
+                if !self.teardown.leftovers_stopped && now >= exited_at + self.stop_grace {
+                    info!(
+                        "Job exited but left processes running, stopping them workflow_id={} job_id={}",
+                        self.workflow_id.unwrap_or(0),
+                        self.job_id
+                    );
+                    let (signal_name, grace) = (self.stop_signal.clone(), self.stop_grace);
+                    self.stop_leftovers(&signal_name, Some(grace));
                 }
             }
+            if self.teardown.killed_at.is_none()
+                && self.teardown.kill_at.is_some_and(|kill_at| now >= kill_at)
+            {
+                self.kill_tree();
+            }
+            self.signal_escaped_descendants(processes);
+            if self.exit_code.is_some() || self.teardown.killed_at.is_some() {
+                self.teardown.checks += 1;
+            }
+            if self
+                .killed_for()
+                .is_some_and(|killed_for| killed_for >= STOP_WARN_INTERVAL)
+                && self
+                    .teardown
+                    .warned_at
+                    .is_none_or(|warned_at| warned_at.elapsed() >= STOP_WARN_INTERVAL)
+            {
+                self.teardown.warned_at = Some(Instant::now());
+                warn!(
+                    "Processes of job are still running after SIGKILL, job is not complete workflow_id={} job_id={}",
+                    self.workflow_id.unwrap_or(0),
+                    self.job_id
+                );
+            }
+            return Ok(());
+        }
+        let return_code = self
+            .exit_code
+            .expect("A job whose process tree is gone has a return code");
+
+        // A job that was stopped and exited with a non-zero code is Terminated, not Failed.
+        let status = if return_code == 0 {
+            JobStatus::Completed
+        } else if self.teardown.reason.is_some() {
+            JobStatus::Terminated
+        } else {
+            JobStatus::Failed
+        };
+        self.handle_completion(return_code, status)
+    }
+
+    /// Record the return code of the job process if it has exited.
+    fn reap(&mut self) -> std::io::Result<()> {
+        if self.exit_code.is_none()
+            && let Some(ref mut child) = self.handle
+            && let Some(exit_status) = child.try_wait()?
+        {
+            self.exit_code = Some(exit_status_to_return_code(&exit_status));
+        }
+        Ok(())
+    }
+
+    /// Stop the job and everything it started. Does not block.
+    ///
+    /// Sends `signal_name` to the process tree and sets the deadline for SIGKILL to `grace`
+    /// from now. A `grace` of zero sends SIGKILL at once; `None` never sends it. Call
+    /// [`check_status()`] until `is_complete` is set, which happens when no process of the
+    /// tree is left. [`next_stop_check()`] tells when to call it.
+    ///
+    /// A second request only brings the deadline forward. A job that already exited by itself
+    /// keeps its own result; the request stops what it left behind.
+    pub fn request_stop(&mut self, reason: StopReason, signal_name: &str, grace: Option<Duration>) {
+        self.request_stop_with(reason, signal_name, grace, &mut ProcessTable::default());
+    }
+
+    /// [`request_stop()`] for a caller that stops several jobs in one pass.
+    pub fn request_stop_with(
+        &mut self,
+        reason: StopReason,
+        signal_name: &str,
+        grace: Option<Duration>,
+        processes: &mut ProcessTable,
+    ) {
+        if !self.is_running {
+            return;
+        }
+        if let Err(e) = self.reap() {
+            warn!(
+                "Failed to check job before stopping it workflow_id={} job_id={}: {}",
+                self.workflow_id.unwrap_or(0),
+                self.job_id,
+                e
+            );
+        }
+        if self.exit_code.is_some() && self.teardown.reason.is_none() {
+            // The group ID of a job whose tree is gone can belong to another process.
+            if self.tree_is_alive(processes) {
+                self.stop_leftovers(signal_name, grace);
+            }
+            return;
+        }
+        let kill_at = grace.map(|grace| Instant::now() + grace);
+        if self.teardown.reason.is_some() {
+            self.teardown.kill_at = earliest(self.teardown.kill_at, kill_at);
+            return;
         }
 
-        Ok(())
+        info!(
+            "Job stopping workflow_id={} job_id={} reason={:?} signal={} grace={:?}",
+            self.workflow_id.unwrap_or(0),
+            self.job_id,
+            reason,
+            signal_name,
+            grace
+        );
+        self.teardown.reason = Some(reason);
+        if grace.is_some_and(|grace| grace.is_zero()) {
+            self.kill_tree();
+        } else {
+            self.teardown.kill_at = kill_at;
+            self.signal_tree(signal_name);
+        }
+    }
+
+    /// Stop the processes that a job left behind when it exited by itself. Sends
+    /// `signal_name` once, and SIGKILL after `grace`.
+    fn stop_leftovers(&mut self, signal_name: &str, grace: Option<Duration>) {
+        let first = !std::mem::replace(&mut self.teardown.leftovers_stopped, true);
+        if grace.is_some_and(|grace| grace.is_zero()) {
+            if self.teardown.killed_at.is_none() {
+                self.kill_tree();
+            }
+            return;
+        }
+        if first {
+            self.signal_tree(signal_name);
+        }
+        let kill_at = grace.map(|grace| Instant::now() + grace);
+        self.teardown.kill_at = earliest(self.teardown.kill_at, kill_at);
+    }
+
+    /// Why the job was stopped, if [`request_stop()`] stopped it.
+    pub fn stop_reason(&self) -> Option<StopReason> {
+        self.teardown.reason
+    }
+
+    /// True if the job did not exit on the termination signal and was sent SIGKILL.
+    pub fn was_force_killed(&self) -> bool {
+        self.teardown.force_killed
+    }
+
+    /// How long ago SIGKILL was sent to the process tree.
+    pub fn killed_for(&self) -> Option<Duration> {
+        self.teardown.killed_at.map(|killed_at| killed_at.elapsed())
+    }
+
+    /// How long to wait before the next [`check_status()`], or `None` if nothing is due.
+    ///
+    /// The exit of the job process is announced by SIGCHLD. The SIGKILL deadline and the
+    /// exit of the other processes of the tree are not, so they need a timer.
+    pub fn next_stop_check(&self) -> Option<Duration> {
+        if !self.is_running {
+            return None;
+        }
+        if self.teardown.escaped_signal.is_some() {
+            return Some(Duration::ZERO);
+        }
+        if self.exit_code.is_some() || self.teardown.killed_at.is_some() {
+            let backoff = STOP_CHECK_MIN.saturating_mul(1 << self.teardown.checks.min(16));
+            return Some(backoff.min(STOP_CHECK_MAX));
+        }
+        self.teardown
+            .kill_at
+            .map(|kill_at| kill_at.saturating_duration_since(Instant::now()))
+    }
+
+    /// Send SIGKILL to the process tree.
+    fn kill_tree(&mut self) {
+        if self.exit_code.is_none() {
+            self.teardown.force_killed = true;
+        }
+        self.teardown.killed_at = Some(Instant::now());
+        self.signal_tree("SIGKILL");
+    }
+
+    /// Send a signal to the job's process group. The descendants outside of the group get it
+    /// from [`Self::signal_escaped_descendants`] at the next check.
+    fn signal_tree(&mut self, signal_name: &str) {
+        // `send_signal` warns when the termination signal is SIGKILL; this is not that case.
+        let sent = if signal_name == "SIGKILL" {
+            self.send_sigkill()
+        } else {
+            self.send_signal(signal_name)
+        };
+        if let Err(e) = sent {
+            warn!(
+                "Failed to send signal={} workflow_id={} job_id={} error={}",
+                signal_name,
+                self.workflow_id.unwrap_or(0),
+                self.job_id,
+                e
+            );
+        }
+        #[cfg(unix)]
+        {
+            self.teardown.escaped_signal =
+                Some(signal_number(signal_name).unwrap_or(libc::SIGTERM));
+        }
+    }
+
+    /// Send the signal that the process group got to the descendants outside of it.
+    ///
+    /// The group is signaled first, which needs no process table: a runner that stops many
+    /// jobs reaches all of them without delay. Finding the descendants needs the table, so
+    /// it is left to the next check, where all jobs of the pass share one table.
+    #[cfg(unix)]
+    fn signal_escaped_descendants(&mut self, processes: &mut ProcessTable) {
+        let Some(signal) = self.teardown.escaped_signal.take() else {
+            return;
+        };
+        self.find_escaped_descendants(processes);
+        for pid in self.teardown.escaped.keys() {
+            // A descendant that exited since the processes were listed fails here.
+            unsafe { libc::kill(*pid as libc::pid_t, signal) };
+        }
+    }
+
+    /// Without process groups only the job process is tracked.
+    #[cfg(not(unix))]
+    fn signal_escaped_descendants(&mut self, _processes: &mut ProcessTable) {}
+
+    /// Record the descendants of the job that are not in its process group.
+    ///
+    /// They are the other members of the job's session, which a process keeps when its
+    /// parent exits, and the processes found by following parent PIDs from the job process
+    /// and from the descendants recorded earlier, which also finds a process that started a
+    /// session of its own, as long as its parent is running. This runs right after the group
+    /// was signaled, so such a process is found only if its parent outlives the signal for
+    /// a moment, as a launcher that shuts its children down does.
+    #[cfg(unix)]
+    fn find_escaped_descendants(&mut self, processes: &mut ProcessTable) {
+        use sysinfo::Pid;
+
+        let (Some(pgid), Some(job_pid)) = (self.pgid, self.pid) else {
+            return;
+        };
+        let snapshot = processes.snapshot();
+        let sys = &snapshot.sys;
+        self.teardown.escaped.retain(|pid, start_time| {
+            sys.process(Pid::from_u32(*pid))
+                .is_some_and(|process| process.start_time() == *start_time)
+        });
+
+        let mut roots: Vec<Pid> = self
+            .teardown
+            .escaped
+            .keys()
+            .map(|pid| Pid::from_u32(*pid))
+            .collect();
+        // A reaped job process is not a root: its PID may belong to another process by now.
+        if self.exit_code.is_none() {
+            roots.push(Pid::from_u32(job_pid));
+        }
+        let mut candidates = crate::client::resource_monitor::process_tree_pids(&roots, sys);
+        // The job process leads its session, so the session ID is its PID.
+        // ponytail: an ID is reserved only while its session has a member. If the session is
+        // empty and the PID was given to a process that started a session of its own, that
+        // session is taken for the job's. Compare start times if this ever happens.
+        candidates.extend(snapshot.sessions.get(&pgid).into_iter().flatten());
+        for pid in candidates {
+            let Some(process) = sys.process(pid) else {
+                continue;
+            };
+            let pid = pid.as_u32();
+            let process_pgid = unsafe { libc::getpgid(pid as libc::pid_t) };
+            if pid != job_pid && process_pgid != -1 && process_pgid != pgid {
+                self.teardown.escaped.insert(pid, process.start_time());
+            }
+        }
+    }
+
+    /// True if a process of the job's group, or a recorded descendant outside of it, is
+    /// running. Call it only after the job process was reaped.
+    ///
+    /// A zombie does not count. When a job is killed, its descendants become zombies until
+    /// their new parent reaps them, and a parent that never does (a runner that is PID 1 in
+    /// a container) must not keep the job from completing.
+    #[cfg(unix)]
+    fn tree_is_alive(&mut self, processes: &mut ProcessTable) -> bool {
+        use sysinfo::{Pid, ProcessStatus};
+
+        // The probe also succeeds for a group of zombies. The group ID stays reserved while
+        // the group has a member, so it cannot match another group.
+        let group = self.pgid.filter(|pgid| {
+            let exists = unsafe { libc::kill(-pgid, 0) } == 0;
+            exists || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+        });
+        if group.is_none() && self.teardown.escaped.is_empty() {
+            return false;
+        }
+        let snapshot = processes.snapshot();
+        self.teardown.escaped.retain(|pid, start_time| {
+            snapshot
+                .sys
+                .process(Pid::from_u32(*pid))
+                .is_some_and(|process| {
+                    process.start_time() == *start_time && process.status() != ProcessStatus::Zombie
+                })
+        });
+        group.is_some_and(|pgid| snapshot.running_groups.contains(&pgid))
+            || !self.teardown.escaped.is_empty()
+    }
+
+    /// Without process groups only the job process is tracked.
+    #[cfg(not(unix))]
+    fn tree_is_alive(&mut self, _processes: &mut ProcessTable) -> bool {
+        false
     }
 
     /// Get the result of the completed job as a ResultModel.
@@ -559,8 +1075,48 @@ impl AsyncCliCommand {
     /// let exit_code = async_cmd.wait_for_completion()?;
     /// ```
     pub fn cancel(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        if let Some(ref mut child) = self.handle {
-            child.kill()?;
+        #[cfg(unix)]
+        return self.send_sigkill();
+        #[cfg(not(unix))]
+        {
+            if let Some(ref mut child) = self.handle {
+                child.kill()?;
+            }
+            Ok(())
+        }
+    }
+
+    /// Send a signal to the job: to its process group if it has one, else to the job process.
+    #[cfg(unix)]
+    fn signal_job(
+        &self,
+        signal: libc::c_int,
+        signal_name: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some(pid) = self.handle.as_ref().map(|child| child.id()) else {
+            return Ok(());
+        };
+        // A negative PID addresses the process group.
+        let target = match self.pgid {
+            Some(pgid) => -pgid,
+            // The PID of a reaped process may belong to another process by now.
+            None if self.exit_code.is_some() => return Ok(()),
+            None => pid as libc::pid_t,
+        };
+        debug!(
+            "Sending {} to job {} (PID {})",
+            signal_name, self.job_id, pid
+        );
+        if unsafe { libc::kill(target, signal) } != 0 {
+            let err = std::io::Error::last_os_error();
+            // ESRCH: every process of the job is already gone.
+            if err.raw_os_error() != Some(libc::ESRCH) {
+                return Err(format!(
+                    "Failed to send {} to job {} (PID {}): {}",
+                    signal_name, self.job_id, pid, err
+                )
+                .into());
+            }
         }
         Ok(())
     }
@@ -576,7 +1132,7 @@ impl AsyncCliCommand {
     ///
     /// # Platform Behavior
     ///
-    /// - **Unix**: Sends SIGTERM via `libc::kill()`
+    /// - **Unix**: Sends SIGTERM via `libc::kill()`, to the job's process group if it has one
     /// - **Windows/Other**: Falls back to `kill()` (SIGKILL equivalent)
     ///
     /// # Example
@@ -588,20 +1144,7 @@ impl AsyncCliCommand {
     /// ```
     #[cfg(unix)]
     pub fn send_sigterm(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        if let Some(ref child) = self.handle {
-            let pid = child.id();
-            debug!("Sending SIGTERM to job {} (PID {})", self.job_id, pid);
-            let result = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
-            if result != 0 {
-                let err = std::io::Error::last_os_error();
-                return Err(format!(
-                    "Failed to send SIGTERM to job {} (PID {}): {}",
-                    self.job_id, pid, err
-                )
-                .into());
-            }
-        }
-        Ok(())
+        self.signal_job(libc::SIGTERM, "SIGTERM")
     }
 
     /// Sends a termination signal to the process (non-Unix fallback).
@@ -662,44 +1205,20 @@ impl AsyncCliCommand {
     /// [`wait_for_completion()`] afterwards to wait for the process and capture its exit code.
     #[cfg(unix)]
     pub fn send_signal(&mut self, signal_name: &str) -> Result<(), Box<dyn std::error::Error>> {
-        if let Some(ref child) = self.handle {
-            let pid = child.id();
-            let signal = match signal_name {
-                "SIGTERM" | "TERM" => libc::SIGTERM,
-                "SIGINT" | "INT" => libc::SIGINT,
-                "SIGUSR1" | "USR1" => libc::SIGUSR1,
-                "SIGUSR2" | "USR2" => libc::SIGUSR2,
-                "SIGHUP" | "HUP" => libc::SIGHUP,
-                "SIGKILL" | "KILL" => {
-                    warn!(
-                        "Using SIGKILL as termination signal for job {} - jobs will not have a chance to checkpoint or clean up",
-                        self.job_id
-                    );
-                    libc::SIGKILL
-                }
-                _ => {
-                    warn!(
-                        "Unknown signal '{}', defaulting to SIGTERM for job {}",
-                        signal_name, self.job_id
-                    );
-                    libc::SIGTERM
-                }
-            };
-            debug!(
-                "Sending {} to job {} (PID {})",
-                signal_name, self.job_id, pid
+        let signal = signal_number(signal_name).unwrap_or_else(|| {
+            warn!(
+                "Unknown signal '{}', defaulting to SIGTERM for job {}",
+                signal_name, self.job_id
             );
-            let result = unsafe { libc::kill(pid as libc::pid_t, signal) };
-            if result != 0 {
-                let err = std::io::Error::last_os_error();
-                return Err(format!(
-                    "Failed to send {} to job {} (PID {}): {}",
-                    signal_name, self.job_id, pid, err
-                )
-                .into());
-            }
+            libc::SIGTERM
+        });
+        if signal == libc::SIGKILL {
+            warn!(
+                "Using SIGKILL as termination signal for job {} - jobs will not have a chance to checkpoint or clean up",
+                self.job_id
+            );
         }
-        Ok(())
+        self.signal_job(signal, signal_name)
     }
 
     /// Sends a configurable termination signal to the process (non-Unix fallback).
@@ -720,20 +1239,7 @@ impl AsyncCliCommand {
     /// Use this as a last resort after graceful termination has failed.
     #[cfg(unix)]
     pub fn send_sigkill(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        if let Some(ref child) = self.handle {
-            let pid = child.id();
-            debug!("Sending SIGKILL to job {} (PID {})", self.job_id, pid);
-            let result = unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
-            if result != 0 {
-                let err = std::io::Error::last_os_error();
-                return Err(format!(
-                    "Failed to send SIGKILL to job {} (PID {}): {}",
-                    self.job_id, pid, err
-                )
-                .into());
-            }
-        }
-        Ok(())
+        self.signal_job(libc::SIGKILL, "SIGKILL")
     }
 
     /// Sends SIGKILL to immediately terminate the process (non-Unix fallback).
@@ -859,7 +1365,8 @@ impl AsyncCliCommand {
     ///
     /// This method blocks until the process exits. It should be called after
     /// [`terminate()`] or [`cancel()`] to wait for the process to finish and
-    /// capture its exit code.
+    /// capture its exit code. Processes the job left behind in its process group are sent
+    /// SIGKILL; the method does not wait for them.
     ///
     /// After this method returns, the job is marked as complete with status
     /// `JobStatus::Completed` (if exit code is 0) or `JobStatus::Terminated`
@@ -886,7 +1393,9 @@ impl AsyncCliCommand {
     /// }
     /// ```
     pub fn wait_for_completion(&mut self) -> Result<i64, Box<dyn std::error::Error>> {
-        let exit_code = if let Some(ref mut child) = self.handle {
+        let exit_code = if let Some(exit_code) = self.exit_code {
+            exit_code
+        } else if let Some(ref mut child) = self.handle {
             // If we have issues with the process hanging, we could try_wait
             // with a timeout.
             let exit_status = child.wait()?;
@@ -894,6 +1403,14 @@ impl AsyncCliCommand {
         } else {
             -1
         };
+        if self.handle.is_some() {
+            self.exit_code = Some(exit_code);
+            let mut processes = ProcessTable::default();
+            if self.tree_is_alive(&mut processes) {
+                self.kill_tree();
+                self.signal_escaped_descendants(&mut processes);
+            }
+        }
 
         // Jobs that exited cleanly (rc=0) handled termination gracefully - mark as Completed.
         // Jobs that crashed or were force-killed get Terminated status.
@@ -1137,7 +1654,16 @@ impl Drop for AsyncCliCommand {
                 "Job is being dropped while running. Terminating job {}",
                 self.get_job_id()
             );
-            let _ = self.terminate();
+            if self.pgid.is_some() {
+                // Nobody is left to send SIGKILL after a grace period, so send it now.
+                let mut processes = ProcessTable::default();
+                if self.exit_code.is_none() || self.tree_is_alive(&mut processes) {
+                    self.kill_tree();
+                    self.signal_escaped_descendants(&mut processes);
+                }
+            } else {
+                let _ = self.terminate();
+            }
         }
     }
 }

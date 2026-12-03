@@ -12,8 +12,15 @@ This:
 
 - Marks the workflow as canceled
 - Stops claiming new jobs
-- Sends SIGKILL to all running processes
+- Stops all running jobs
 - Sends `scancel` to all active or pending Slurm allocations
+
+Each job runner sees the cancellation at its next poll and stops its jobs. In direct mode it sends
+`termination_signal` (default SIGTERM) to the whole process tree of each job, then SIGKILL after
+`sigterm_lead_seconds` (default 30) to what is left, and exits when the processes are gone. So a job
+that ignores the signal delays the end of the cancellation by up to `sigterm_lead_seconds`. See
+[Process Tree Termination](../concepts/execution-modes.md#process-tree-termination). In Slurm mode
+the runner sends SIGKILL to the `srun` process of each job.
 
 ## Cancel from the TUI
 

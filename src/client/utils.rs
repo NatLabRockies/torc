@@ -34,6 +34,9 @@ use crate::models;
 
 const PING_INTERVAL_SECONDS: u64 = 30;
 
+/// How often a retry loop that waits for the server checks whether its caller gave up.
+const GIVE_UP_POLL_INTERVAL: Duration = Duration::from_millis(200);
+
 /// Creates a cross-platform shell command for executing shell scripts/commands.
 ///
 /// On Unix systems, uses `bash -c` for shell execution.
@@ -276,12 +279,34 @@ fn is_5xx_response_error(s: &str) -> bool {
 
 pub fn send_with_retries<T, E, F>(
     config: &Configuration,
-    mut api_call: F,
+    api_call: F,
     wait_for_healthy_database_minutes: u64,
 ) -> Result<T, E>
 where
     F: FnMut() -> Result<T, E>,
     E: std::fmt::Display,
+{
+    send_with_retries_until(config, api_call, wait_for_healthy_database_minutes, || {
+        false
+    })
+}
+
+/// [`send_with_retries`] for a caller that may have to stop waiting for the server.
+///
+/// Once `give_up` returns true, the server gets one more chance right away instead of the
+/// rest of the retry window: a server that answers the ping is retried once, and an
+/// unreachable one ends the call with the last error. The job runner uses this to exit
+/// promptly on a termination signal while the server is down.
+pub fn send_with_retries_until<T, E, F, G>(
+    config: &Configuration,
+    mut api_call: F,
+    wait_for_healthy_database_minutes: u64,
+    give_up: G,
+) -> Result<T, E>
+where
+    F: FnMut() -> Result<T, E>,
+    E: std::fmt::Display,
+    G: Fn() -> bool,
 {
     // Fast-retry phase for SQLite lock contention. Lock errors typically clear in
     // milliseconds; the slow ping-and-wait loop below assumes the server is down
@@ -320,7 +345,12 @@ where
             return Err(e);
         }
 
-        thread::sleep(Duration::from_secs(PING_INTERVAL_SECONDS));
+        let next_ping = Instant::now() + Duration::from_secs(PING_INTERVAL_SECONDS);
+        let mut giving_up = give_up();
+        while !giving_up && Instant::now() < next_ping {
+            thread::sleep(GIVE_UP_POLL_INTERVAL);
+            giving_up = give_up();
+        }
 
         // Try to ping the server first to confirm it's reachable
         match apis::system_api::ping(config) {
@@ -330,7 +360,7 @@ where
                     Ok(result) => return Ok(result),
                     Err(retry_err) => {
                         let retry_str = retry_err.to_string();
-                        if is_retryable_error(&retry_str) {
+                        if is_retryable_error(&retry_str) && !giving_up {
                             warn!(
                                 "Retry attempt failed with transient error: {}. \
                                  Will keep retrying.",
@@ -343,6 +373,13 @@ where
                 }
             }
             Err(ping_error) => {
+                if giving_up {
+                    warn!(
+                        "Server still unreachable: {}. Not waiting for it any longer.",
+                        ping_error
+                    );
+                    return Err(e);
+                }
                 debug!(
                     "Server still unreachable: {}. Continuing to wait...",
                     ping_error

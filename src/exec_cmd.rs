@@ -211,6 +211,7 @@ pub fn run(args: ExecArgs, config: &Configuration, user: &str) {
             })
         );
     }
+    run_jobs_cmd::die_by_termination_signal();
     if result.had_failures || result.had_terminations {
         std::process::exit(1);
     }

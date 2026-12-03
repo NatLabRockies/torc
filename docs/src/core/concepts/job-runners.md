@@ -163,7 +163,7 @@ flowchart TD
     WorkflowDone --> Exit([Exit loop])
     IsComplete -->|No| ReapJobs[check_job_status<br/>reap completions, free resources]
     ReapJobs --> OomCheck{Direct mode +<br/>resource limits?}
-    OomCheck -->|Yes| OomHandler[handle_oom_violations<br/>SIGKILL offenders,<br/>report as failed]
+    OomCheck -->|Yes| OomHandler[handle_oom_violations<br/>SIGKILL offenders,<br/>reported as failed<br/>once they are gone]
     OomCheck -->|No| DrainDone{Offline AND<br/>no running jobs?}
     OomHandler --> DrainDone
     DrainDone -->|Yes| DrainExit[Log reconcile hint]
@@ -179,8 +179,8 @@ flowchart TD
     ClaimResources --> StartJobs[Start claimed jobs<br/>AsyncCliCommand<br/>+ GPU round-robin assignment]
     ClaimQueue --> StartJobs
     StartJobs --> Wait[Wait: adaptive backoff with<br/>SIGCHLD-aware wakeup;<br/>reset to base on progress,<br/>pinned to base while offline]
-    Wait --> Sigterm{SIGTERM<br/>received?}
-    Sigterm -->|Yes| TermJobs[terminate_jobs:<br/>SIGTERM + lead, then SIGKILL]
+    Wait --> Sigterm{SIGTERM, SIGINT or<br/>SIGHUP received?}
+    Sigterm -->|Yes| TermJobs[stop_jobs:<br/>SIGTERM + lead, then SIGKILL,<br/>to each job's process tree]
     TermJobs --> Exit
     Sigterm -->|No| Deadline{end_time reached?<br/>direct mode applies a<br/>pre-deadline window}
     Deadline -->|Yes| TermJobs
@@ -222,9 +222,12 @@ branches above:
 2. **Workflow status check** (online only) — exit on `is_complete` or `is_canceled`. If the server
    is unreachable past the retry window, enter offline-drain mode (see below).
 3. **Reap completions** — `check_job_status` collects exit codes, reports completions to the server
-   (or to the local journal while offline), and frees per-node resources.
+   (or to the local journal while offline), and frees per-node resources. A job is complete when no
+   process of its tree is left, not when its shell exits; what the shell leaves behind gets
+   `sigterm_lead_seconds` to finish and is then stopped (see
+   [Process Tree Termination](./execution-modes.md#process-tree-termination)).
 4. **OOM enforcement** (direct mode with resource limits) — kill jobs that exceeded their memory
-   reservation and report them as failed.
+   reservation. Step 3 of a later iteration reports them as failed once their processes are gone.
 5. **Drain-complete exit** — in offline mode, once all running jobs have finished, log the reconcile
    hint and exit; the journal will be replayed once the server is back.
 6. **Workflow actions** (online only) — execute pending `on_jobs_ready` and `on_jobs_complete`
@@ -236,13 +239,15 @@ branches above:
 8. **Start jobs** — assign a GPU device if needed, then spawn the command via `AsyncCliCommand`,
    recording stdout/stderr to per-job log files.
 9. **Wait** — sleep with `SIGCHLD`-aware wakeup so subprocess exits are observed promptly. The sleep
-   length is set by the adaptive-backoff rules described in [Adaptive Backoff](#adaptive-backoff).
+   length is set by the adaptive-backoff rules described in [Adaptive Backoff](#adaptive-backoff). A
+   job that is being stopped shortens the sleep to its next check, which is at most one second away.
    While offline, the adaptive ramp is bypassed so drain-ping cadence is preserved (the drain ping
    itself self-rate-limits via `drain_ping_interval_secs`).
-10. **Exit checks** — break out on `SIGTERM`, on the end-of-allocation deadline (direct mode applies
-    a pre-deadline window so `SIGTERM` has time to land before `SIGKILL`), or after an idle interval
-    past `compute_node_wait_for_new_jobs_seconds` with no actions left for this runner to execute
-    (see [Idle Exit and Workflow Actions](#idle-exit-and-workflow-actions)).
+10. **Exit checks** — break out on `SIGTERM`, `SIGINT` or `SIGHUP`, on the end-of-allocation
+    deadline (direct mode applies a pre-deadline window so `SIGTERM` has time to land before
+    `SIGKILL`), or after an idle interval past `compute_node_wait_for_new_jobs_seconds` with no
+    actions left for this runner to execute (see
+    [Idle Exit and Workflow Actions](#idle-exit-and-workflow-actions)).
 
 ### Idle Exit and Workflow Actions
 

@@ -298,6 +298,15 @@ fn start_standalone_server(opts: StandaloneOptions) -> Result<StandaloneServer, 
         }
     }
 
+    // Ctrl-C signals the foreground process group. `torc run` handles it by stopping its
+    // jobs and recording their results, which needs the server. A group of its own keeps the
+    // signal away from the server; `--shutdown-on-stdin-eof` still ends it with this process.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+
     let mut child = command.spawn().map_err(|e| {
         format!(
             "failed to spawn '{}': {}. Set --torc-server-bin or TORC_SERVER_BIN.",
@@ -588,7 +597,7 @@ fn main() {
 
     // Spawn an ephemeral torc-server when --standalone is set. The guard's Drop
     // terminates the subprocess on normal exit of this function.
-    let _standalone_server = if cli.standalone {
+    let standalone_server = if cli.standalone {
         if !requires_server {
             eprintln!("--standalone has no effect for this command; ignoring.");
             None
@@ -761,6 +770,10 @@ fn main() {
             };
 
             run_jobs_cmd::run(&args);
+            // Shut the standalone server down first: ending by a signal skips its `Drop`,
+            // which takes the final snapshot of an in-memory database.
+            drop(standalone_server);
+            run_jobs_cmd::die_by_termination_signal();
         }
         Commands::Exec {
             name,

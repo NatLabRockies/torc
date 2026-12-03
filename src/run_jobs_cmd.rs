@@ -346,23 +346,56 @@ pub fn run(args: &Args) -> WorkerResult {
         }
         Err(e) => {
             error!("Job runner failed: {}", e);
+            die_by_termination_signal();
             std::process::exit(1);
         }
     }
 }
 
-/// SIGCHLD wakes the runner as soon as a job exits. SIGTERM (e.g., Stop in torc-dash, or `kill`)
-/// terminates the running jobs and ends the run, as the Slurm runner does at walltime, instead of
-/// exiting and leaving the jobs orphaned and marked running.
+/// The SIGINT or SIGHUP that ended the run, or 0. See [`die_by_termination_signal`].
+#[cfg(unix)]
+static INTERRUPTED_BY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// End this process by the SIGINT or SIGHUP that stopped the job runner, if one did.
+///
+/// The runner handles these signals to stop its jobs and record them. Without a handler
+/// they would end the process, and callers rely on that: a shell script stops at Ctrl-C
+/// only if the command it was running died by SIGINT. So call this once the cleanup is
+/// done. SIGTERM is not re-raised: `torc run` has always exited normally on it.
+pub fn die_by_termination_signal() {
+    #[cfg(unix)]
+    {
+        let signal = INTERRUPTED_BY.load(std::sync::atomic::Ordering::SeqCst);
+        if signal != 0 {
+            // Does not return: the default action of both signals ends the process.
+            let _ = signal_hook::low_level::emulate_default_handler(signal);
+        }
+    }
+}
+
+/// SIGCHLD wakes the runner as soon as a job exits. SIGTERM (e.g., Stop in torc-dash, or `kill`),
+/// SIGINT (Ctrl-C) and SIGHUP (closed terminal) terminate the running jobs and end the run, as
+/// the Slurm runner does at walltime, instead of exiting and leaving the jobs orphaned and marked
+/// running. Jobs run in sessions of their own, so they do not get these signals from the
+/// terminal themselves. A second signal ends the grace period: the jobs are sent SIGKILL.
 #[cfg(unix)]
 fn register_signal_handlers(job_runner: &JobRunner) {
-    use signal_hook::consts::{SIGCHLD, SIGTERM};
+    use signal_hook::consts::{SIGCHLD, SIGHUP, SIGINT, SIGTERM};
     use signal_hook::iterator::Signals;
     use std::sync::atomic::Ordering;
 
     let wakeup = job_runner.get_wakeup_handle();
     let termination_flag = job_runner.get_termination_flag();
-    let mut signals = match Signals::new([SIGCHLD, SIGTERM]) {
+    let kill_flag = job_runner.get_kill_flag();
+    let mut handled = vec![SIGCHLD, SIGTERM];
+    // A signal that is ignored at startup must stay ignored: SIGHUP under `nohup`, SIGINT
+    // for a command that a script started in the background.
+    for signal in [SIGINT, SIGHUP] {
+        if !signal_is_ignored(signal) {
+            handled.push(signal);
+        }
+    }
+    let mut signals = match Signals::new(&handled) {
         Ok(s) => s,
         Err(e) => {
             error!(
@@ -377,22 +410,41 @@ fn register_signal_handlers(job_runner: &JobRunner) {
         unsafe {
             let mut set: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&mut set);
-            libc::sigaddset(&mut set, libc::SIGCHLD);
-            libc::sigaddset(&mut set, libc::SIGTERM);
+            for sig in &handled {
+                libc::sigaddset(&mut set, *sig);
+            }
             libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
         }
         for sig in signals.forever() {
             match sig {
                 SIGCHLD => wakeup.notify(),
-                SIGTERM => {
-                    info!("Received SIGTERM. Terminating running jobs.");
-                    termination_flag.store(true, Ordering::SeqCst);
+                SIGTERM | SIGINT | SIGHUP => {
+                    let name = signal_hook::low_level::signal_name(sig).unwrap_or("signal");
+                    if termination_flag.swap(true, Ordering::SeqCst) {
+                        info!("Received {} again. Killing running jobs.", name);
+                        kill_flag.store(true, Ordering::SeqCst);
+                    } else {
+                        info!("Received {}. Terminating running jobs.", name);
+                        if sig != SIGTERM {
+                            INTERRUPTED_BY.store(sig, Ordering::SeqCst);
+                        }
+                    }
                     wakeup.notify();
                 }
                 _ => {}
             }
         }
     });
+}
+
+/// True if the signal is ignored by this process.
+#[cfg(unix)]
+fn signal_is_ignored(signal: libc::c_int) -> bool {
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(signal, std::ptr::null(), &mut action) == 0
+            && action.sa_sigaction == libc::SIG_IGN
+    }
 }
 
 #[cfg(not(unix))]
