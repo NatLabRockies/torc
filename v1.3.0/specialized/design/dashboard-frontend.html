@@ -1,0 +1,408 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Dashboard Frontend Design - Torc Documentation</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="Distributed workflow orchestration for complex computational pipelines">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../../favicon.svg">
+        <link rel="shortcut icon" href="../../favicon.png">
+        <link rel="stylesheet" href="../../css/variables.css">
+        <link rel="stylesheet" href="../../css/general.css">
+        <link rel="stylesheet" href="../../css/chrome.css">
+        <link rel="stylesheet" href="../../css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../../FontAwesome/css/font-awesome.css">
+        <link rel="stylesheet" href="../../fonts/fonts.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="highlight-css" href="../../highlight.css">
+        <link rel="stylesheet" id="tomorrow-night-css" href="../../tomorrow-night.css">
+        <link rel="stylesheet" id="ayu-highlight-css" href="../../ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="../../custom.css">
+        <link rel="stylesheet" href="../../pagetoc.css">
+        <link rel="stylesheet" href="../../version-selector.css">
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../../";
+            const default_light_theme = "light";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "../../searchindex.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../../toc.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../../toc.html"></iframe>
+            </noscript>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">Torc Documentation</h1>
+
+                    <div class="right-buttons">
+                        <a href="../../print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/NatLabRockies/torc" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+                        <a href="https://github.com/NatLabRockies/torc/tree/v1.3.0/docs/src/specialized/design/dashboard-frontend.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <i id="git-edit-button" class="fa fa-edit"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <i class="fa fa-spinner fa-spin"></i>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main>
+                        <h1 id="dashboard-frontend-design"><a class="header" href="#dashboard-frontend-design">Dashboard Frontend Design</a></h1>
+<p>The torc-dash UI is rendered on the server in Rust (maud templates) and made interactive in the
+browser by <a href="https://data-star.dev">Datastar</a>, a small hypermedia library. This page explains how it
+is put together and the conventions to follow when changing it. The server it runs in is described
+in <a href="./dashboard.html">Web Dashboard Design</a>.</p>
+<h2 id="goals"><a class="header" href="#goals">Goals</a></h2>
+<ul>
+<li><strong>Pure Rust, no build step.</strong> There is no Node.js toolchain or generated TypeScript client. The
+JavaScript is two vendored libraries, Datastar (about 33 KB) and CodeMirror (for the spec editor
+only), plus two short hand-written files: <code>shell.js</code> (preferences, the dashboard token, loading
+feedback, the action menu, keyboard shortcuts, and DOM helpers) and <code>editor.js</code> (the spec editor).</li>
+<li><strong>Light.</strong> Charts and the dependency graph are SVG drawn on the server, so the page loads no
+charting, graph, or Markdown libraries and works without internet access. CodeMirror (about 140 KB
+gzipped) loads only when the spec editor is opened.</li>
+<li><strong>One source of truth.</strong> State that matters lives on the server; the browser holds only UI state
+(filters, the open tab, the selected workflow).</li>
+</ul>
+<h2 id="files"><a class="header" href="#files">Files</a></h2>
+<pre><code>src/bin/torc-dash/ui/
+  mod.rs          shell page, GET /ui/tab dispatch, tab list
+  kit.rs          shared building blocks (below)
+  workflows.rs    one module per tab or feature: routes() and, for tabs, view()
+  details*.rs  dag.rs  events.rs  debugging.rs  resources.rs  editor.rs  create*.rs
+  chat.rs  config.rs  wf_dialogs.rs  exec.rs
+torc-dash/static/ui/
+  datastar.js     vendored Datastar release (the version is in its first line)
+  codemirror.js   vendored CodeMirror bundle (versions in its first line; see below)
+  shell.js        hand-written: preferences, token, menus, shortcuts
+  editor.js       hand-written: the spec editor, loaded on first use
+  app.css         design tokens (light/dark, dark palettes) and shared component styles
+  &lt;feature&gt;.css   one stylesheet per feature module
+</code></pre>
+<p><code>torc-dash/static/</code> is embedded in the binary with <code>rust_embed</code>.</p>
+<h2 id="how-a-request-flows"><a class="header" href="#how-a-request-flows">How a request flows</a></h2>
+<pre class="mermaid">sequenceDiagram
+    participant B as Browser (Datastar)
+    participant D as torc-dash
+    participant S as torc-server / torc CLI
+    B-&gt;&gt;D: GET / (shell: sidebar, top bar, empty slots)
+    B-&gt;&gt;D: GET /ui/tab (signals: $tab, $wf, $wfs.filter, ...)
+    D-&gt;&gt;S: REST calls, CLI handlers in-process
+    D--&gt;&gt;B: SSE: patch #topbar, #content, #conn
+    B-&gt;&gt;D: @post('/ui/wf/3/submit') on a click
+    D--&gt;&gt;B: SSE: toast, then a refresh of the tab
+</pre>
+<ul>
+<li><strong>The shell</strong> (<code>GET /</code>) persists for the whole session. It holds the sidebar, the top bar, and
+slots that features fill: <code>#content</code> (the current tab), <code>#modals</code>, <code>#menu</code>, <code>#exec</code> (run/watch
+output), and <code>#toasts</code>.</li>
+<li><strong>Tabs are hash routes</strong> (<code>#/details</code>). On a hash change the page sets <code>$tab</code> and calls
+<code>GET /ui/tab</code>, which runs the tab module's <code>view()</code> and patches the result into <code>#content</code>. The
+same call runs on Refresh, after actions (<code>Ui::refresh()</code>), and every <code>$refresh</code> seconds while the
+page is visible (<code>?auto=1</code>). Interactions inside a tab call <code>GET /ui/tab?content=1</code>, which patches
+only <code>#content</code> and skips the top bar, the workflow list, and the ping. Tab switches add <code>?nav=1</code>
+to cross-fade the new content in (<code>Ui::patch_animated</code>). The handler fetches the workflow list,
+the ping, and the tab's data concurrently.</li>
+<li><strong>Fetched lists are reused when the data can't have changed.</strong> <code>kit::list_all</code> keeps the last few
+lists it fetched, and the request's <code>kit::Fetch</code> policy decides whether to reuse one. Each tab's
+<code>RELOAD</code> (sorting, paging, filtering a table) adds <code>?reuse=1</code>; timed refreshes (<code>?auto=1</code>) keep
+lists over 10,000 rows; switching tabs reuses the workflow list for 15 seconds. Everything else,
+including a manual refresh and the refresh after an action, asks torc-server again. The cache key
+includes the query, so a filter sent to torc-server is a different list.</li>
+<li><strong>Patches morph.</strong> Datastar merges new HTML into elements with the same id, so re-rendering a
+whole tab keeps focus, typed text, scroll positions, and open <code>&lt;details&gt;</code>. Elements whose content
+the browser manages (log tails, the chat thread while streaming) are marked <code>data-ignore-morph</code>.</li>
+<li><strong>Signals</strong> are Datastar's reactive state, sent with every request. Globals live on <code>&lt;body&gt;</code>:
+<code>$tab</code>, <code>$wf</code>, <code>$refresh</code>, <code>$allUsers</code>, <code>$archived</code>, <code>$group</code>, <code>$outputDir</code>, <code>$theme</code>, <code>$palette</code>.
+<code>shell.js</code> saves them to localStorage. Each tab owns one namespace object (<code>$wfs</code>, <code>$details</code>,
+<code>$dag</code>, ...) declared with <code>data-signals__ifmissing</code> so re-renders don't reset it. Signals whose
+names start with <code>_</code> stay in the browser.</li>
+</ul>
+<h2 id="the-kit"><a class="header" href="#the-kit">The kit</a></h2>
+<p><code>ui/kit.rs</code> holds what every feature uses:</p>
+<ul>
+<li><strong><code>Ui</code></strong>, the response type: a list of Datastar SSE events. <code>patch</code> (morph by id), <code>inner</code>,
+<code>append</code>, <code>remove</code>, <code>signals</code>, <code>script</code>, <code>toast</code>/<code>ok</code>/<code>err</code>, <code>modal</code>/<code>close_modal</code>, and <code>refresh</code>.
+<code>stream()</code> sends a series of <code>Ui</code>s over a long-lived response (run output, chat replies, live
+tails).</li>
+<li><strong><code>Sig&lt;T&gt;</code></strong>, an extractor that deserializes the request's signals into <code>T</code>; <code>G</code> holds the global
+ones and <code>ns()</code> reads one tab's namespace.</li>
+<li><strong>torc-server access</strong>: <code>get</code>, <code>api</code>, and <code>list_all</code> (pages through list endpoints and reuses
+recent lists, above) deserialize into <code>torc::models</code> types. torc-dash adds its torc-server login
+(basic auth) to these requests.</li>
+<li><strong><code>call</code></strong> invokes one of torc-dash's JSON handlers (<code>cli_*_handler</code>, chat, file and Slurm
+handlers) in-process and parses its reply, so the UI reuses the same code paths as the <code>/api/*</code>
+endpoints and the <code>torc</code> CLI. <code>op</code> runs a whitelisted CLI command through <code>build_op</code>.</li>
+<li><strong>Components</strong>: <code>Table</code> (server-side sort, filter, paging, and row selection), <code>modal</code>,
+<code>seg_tabs</code>, <code>filter_box</code>, <code>badge</code>/<code>status_badge</code>, <code>icon</code>, <code>kv</code>, <code>stats</code>, and formatters.</li>
+</ul>
+<h2 id="conventions"><a class="header" href="#conventions">Conventions</a></h2>
+<ul>
+<li>Put new routes under <code>/ui/</code>; the token guard covers them. A feature that other tabs open exposes a
+URL rather than a function: <code>GET /ui/job/{id}</code> (job details), <code>GET /ui/file?path=</code> (file viewer),
+<code>GET /ui/create/open</code>, <code>GET /ui/wf/{id}/&lt;dialog&gt;</code>, <code>POST /ui/exec/{id}/{mode}</code>.</li>
+<li>Every click must show a response at once, even over an SSH tunnel. <code>shell.js</code> shows a progress bar
+for any request slower than 120 ms, and a dimmed backdrop with a spinner while a dialog loads. A
+new dialog route must be added to <code>MODAL_ROUTES</code> in <code>shell.js</code>; a background request (polling,
+checks while typing) to <code>QUIET</code>.</li>
+<li>Keep JavaScript in attributes to one expression: signal assignments and a call. Anything that
+works with the DOM (observers, clipboard, pointer handling, drag and drop) goes in a named
+function in <code>shell.js</code> (<code>torcCopy</code>, <code>torcFollow</code>, <code>torcDrop</code>, <code>torcDag</code>, ...), where it can be
+read and syntax-checked. Pass signals as arguments (<code>torcDag.wheel(evt, el, $_dag)</code>); a signal
+object passed this way can be assigned to.</li>
+<li>Simple confirmations use the browser's <code>confirm()</code>. Multi-step ones (initialize with missing
+files, delete selected) are dialogs the server returns.</li>
+<li>When a response removes the element that sent the request (closing a dialog), send signal patches
+before that element patch: Datastar stops reading a response whose initiating element is gone.</li>
+<li>Colors come from CSS variables, including in SVG, so everything follows the theme.</li>
+<li>Keep markup per row small: tables can show thousands of rows a page, and job lists can hold 100k.</li>
+<li><code>tests/test_dash_ui.rs</code> renders every tab, Details sub-tab, and dialog against a real torc-server.
+Add new tabs and dialogs to it.</li>
+<li>Verify UI changes in a browser, in light and dark themes, with no console errors.</li>
+</ul>
+<h2 id="notable-features"><a class="header" href="#notable-features">Notable features</a></h2>
+<ul>
+<li><strong>Spec editor.</strong> CodeMirror, with syntax highlighting, folding, search, and lint marks. The text
+stays in <code>$editor.text</code>: a hidden text area bound to the signal carries edits both ways, so
+templates, opened files, and the assistant's edits replace the editor's text like any other signal
+patch. The editing intelligence is on the server: <code>/ui/editor/lint</code> runs the real spec parser and
+dry-run validation plus schema checks (unknown keys, values outside an enum), which also fill the
+problem list below the editor; <code>/ui/editor/complete</code> and <code>/ui/editor/hover</code> (YAML) read the
+<code>schemars</code> schema of <code>WorkflowSpec</code> in <code>ui/spec_schema.rs</code>, finding the cursor's place from
+indentation so they work on half-typed text. Templates come from <code>examples/yaml</code>, and snippets
+insert into the right section. The draft is kept in localStorage.</li>
+<li><strong>Dependency graph.</strong> Laid out on the server with <code>rust-sugiyama</code>, one connected component at a
+time, then drawn as SVG with pan and zoom. Layouts are cached, so auto-refresh doesn't redo them.</li>
+<li><strong>Resource charts.</strong> Plot data from <code>torc plot-resources</code> and live samples are drawn as SVG line
+and bar charts. Each point carries its hover text in <code>data-</code> attributes; <code>shell.js</code> shows the
+values of every series nearest the pointer in one tooltip, as Plotly's unified hover did.</li>
+<li><strong>AI chat.</strong> Conversations are kept on the server, keyed by an id the page generates, so a reply
+keeps streaming across tab switches. Markdown is rendered with <code>pulldown-cmark</code>, dropping raw
+HTML.</li>
+<li><strong>Run/watch output.</strong> <code>POST /ui/exec/{id}/{mode}</code> opens the panel, which streams <code>torc run</code> or
+<code>torc watch</code> output. Closing the stream ends a watch; a run keeps going.</li>
+</ul>
+<h2 id="updating-vendored-libraries"><a class="header" href="#updating-vendored-libraries">Updating vendored libraries</a></h2>
+<p><code>datastar.js</code> is the release file from the Datastar repository. <code>codemirror.js</code> is a bundle of the
+CodeMirror packages <code>editor.js</code> imports, made once with Node.js outside the repository:</p>
+<pre><code class="language-bash">npm i esbuild codemirror @codemirror/{view,state,lang-yaml,lang-json,autocomplete,lint,language,commands} @lezer/highlight
+cat &gt; entry.js &lt;&lt;'EOF'
+export { basicSetup } from "codemirror";
+export { EditorView, keymap, hoverTooltip } from "@codemirror/view";
+export { EditorState, Compartment } from "@codemirror/state";
+export { yaml } from "@codemirror/lang-yaml";
+export { json } from "@codemirror/lang-json";
+export { autocompletion, insertCompletionText, pickedCompletion } from "@codemirror/autocomplete";
+export { linter, lintGutter, forceLinting } from "@codemirror/lint";
+export { HighlightStyle, syntaxHighlighting, indentUnit } from "@codemirror/language";
+export { indentWithTab } from "@codemirror/commands";
+export { tags } from "@lezer/highlight";
+EOF
+npx esbuild entry.js --bundle --format=esm --minify --legal-comments=none \
+  --banner:js="// CodeMirror 6 (&lt;package versions&gt;), MIT. Rebuild: see docs/src/specialized/design/dashboard-frontend.md." \
+  --outfile=torc-dash/static/ui/codemirror.js
+</code></pre>
+<h2 id="alternatives-considered"><a class="header" href="#alternatives-considered">Alternatives considered</a></h2>
+<ul>
+<li><strong>The previous Svelte + TypeScript app.</strong> Richer client-side widgets (Plotly zoom, draggable graph
+nodes), but it needed Node.js to change and a checked-in 6 MB bundle, duplicated validation that
+the Rust spec parser already does, and kept a second copy of state in the browser.</li>
+<li><strong>A plain <code>&lt;textarea&gt;</code> for the spec editor.</strong> No library, but no highlighting, completion, or
+inline errors, which made the editor clearly worse than the Svelte app's.</li>
+<li><strong>A native GPU UI (gpui).</strong> Pure Rust, but it can't be served through an SSH tunnel to a browser
+or the Torc Desktop webview, which is how the dashboard reaches HPC login nodes.</li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../../specialized/design/dashboard.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+                            <a rel="next prefetch" href="../../specialized/design/desktop.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <i class="fa fa-angle-right"></i>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../../specialized/design/dashboard.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+                    <a rel="next prefetch" href="../../specialized/design/desktop.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <i class="fa fa-angle-right"></i>
+                    </a>
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../../elasticlunr.min.js"></script>
+        <script src="../../mark.min.js"></script>
+        <script src="../../searcher.js"></script>
+
+        <script src="../../clipboard.min.js"></script>
+        <script src="../../highlight.js"></script>
+        <script src="../../book.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="../../mermaid.min.js"></script>
+        <script src="../../mermaid-init.js"></script>
+        <script src="../../pagetoc.js"></script>
+        <script src="../../version-selector.js"></script>
+
+
+
+    </div>
+    </body>
+</html>
