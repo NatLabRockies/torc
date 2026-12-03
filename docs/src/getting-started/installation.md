@@ -72,9 +72,9 @@ listed below.
 
 ```
 /scratch/dthom/torc/
-├── 1.2.1/
+├── 1.3.0/
 ├── ...
-└── latest -> 1.2.1  (symlink to current version)
+└── latest -> 1.3.0  (symlink to current version)
 ```
 
 > **Recommended**: Use the `latest` directory. Torc maintains backwards compatibility, so you'll
