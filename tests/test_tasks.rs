@@ -253,63 +253,87 @@ fn test_wait_for_task_does_not_wait_for_poll_interval(start_server: &ServerProce
     }
 }
 
-#[rstest]
+#[test]
 #[serial]
-fn test_initialize_jobs_async_mismatched_params_returns_409(start_server: &ServerProcess) {
-    // P2: if a task is already running with one parameter set, a concurrent request with a
+fn test_initialize_jobs_async_mismatched_params_returns_409() {
+    // P2: if a task is already active with one parameter set, a concurrent request with a
     // different parameter set must be rejected rather than silently returned the existing task.
-    let server = start_server;
+    //
+    // Dedicated server with the rendezvous hook: both task-creation calls block inside the server
+    // until each has run its INSERT/dedup, so the loser is guaranteed to see the winner's task
+    // still active instead of relying on initialization being slow enough to overlap by chance.
+    let server = common::start_server_with_env(&[("TORC_TEST_INITIALIZE_JOBS_BARRIER", "2")]);
+    let server = &server;
     let workflow = common::create_test_workflow(&server.config, "tasks-test-param-mismatch");
     let workflow_id = workflow.id.unwrap();
 
-    // Enough jobs to keep the first task running while the second request arrives.
-    for i in 0..50 {
+    for i in 0..5 {
         let job_name = format!("job_{i}");
         let _job = common::create_test_job(&server.config, workflow_id, &job_name);
     }
 
-    // First request: only_uninitialized=false, clear_ephemeral_user_data=false
-    let first = workflows_api::initialize_jobs(
-        &server.config,
-        workflow_id,
-        Some(false),
-        Some(false),
-        Some(true),
-    )
-    .expect("first async init should be accepted");
-    let first_task: TaskModel = serde_json::from_value(first).expect("TaskModel");
+    let barrier = Arc::new(Barrier::new(3));
+    let (tx, rx) = mpsc::channel();
 
-    // Second request with a different only_uninitialized value while the first is still active.
-    let second = workflows_api::initialize_jobs(
-        &server.config,
-        workflow_id,
-        Some(true), // mismatched
-        Some(false),
-        Some(true),
-    );
-
-    match second {
-        Err(ApiError::ResponseError(resp)) => {
-            assert_eq!(
-                resp.status.as_u16(),
-                409,
-                "expected 409 for parameter mismatch; got {}",
-                resp.status
+    // Two requests that differ only in only_uninitialized. Either may win the INSERT.
+    for only_uninitialized in [false, true] {
+        let config = server.config.clone();
+        let barrier = barrier.clone();
+        let tx = tx.clone();
+        thread::spawn(move || {
+            barrier.wait();
+            let result = workflows_api::initialize_jobs(
+                &config,
+                workflow_id,
+                Some(only_uninitialized),
+                Some(false),
+                Some(true),
             );
-            assert!(
-                resp.content.contains("different parameters"),
-                "expected reason to mention different parameters, got: {}",
-                resp.content
-            );
-            assert!(
-                resp.content.contains(&first_task.id.to_string()),
-                "expected existing_task_id in payload, got: {}",
-                resp.content
-            );
-        }
-        Ok(value) => panic!("expected 409, got success: {}", value),
-        Err(err) => panic!("expected ResponseError 409, got: {}", err),
+            tx.send(result).ok();
+        });
     }
+
+    barrier.wait();
+
+    let mut winner_ids = Vec::new();
+    let mut conflicts = Vec::new();
+    for _ in 0..2 {
+        match rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("thread result")
+        {
+            Ok(value) => {
+                let task: TaskModel = serde_json::from_value(value).expect("TaskModel");
+                winner_ids.push(task.id);
+            }
+            Err(ApiError::ResponseError(resp)) => conflicts.push(resp),
+            Err(err) => panic!("expected ResponseError 409, got: {}", err),
+        }
+    }
+
+    assert_eq!(
+        winner_ids.len(),
+        1,
+        "exactly one request should create a task"
+    );
+    assert_eq!(conflicts.len(), 1, "exactly one request should be rejected");
+    let resp = &conflicts[0];
+    assert_eq!(
+        resp.status.as_u16(),
+        409,
+        "expected 409 for parameter mismatch; got {}",
+        resp.status
+    );
+    assert!(
+        resp.content.contains("different parameters"),
+        "expected reason to mention different parameters, got: {}",
+        resp.content
+    );
+    assert!(
+        resp.content.contains(&winner_ids[0].to_string()),
+        "expected existing_task_id in payload, got: {}",
+        resp.content
+    );
 }
 
 #[rstest]
