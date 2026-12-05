@@ -600,6 +600,11 @@ impl<C> Server<C> {
                         )));
                     };
 
+                    // Test-only rendezvous: matches the wait on the `Created` path so both
+                    // concurrent callers leave this function together, whether this one dedups
+                    // or conflicts. No-op in normal operation.
+                    Self::test_initialize_jobs_rendezvous().await;
+
                     if existing.operation != "initialize_jobs" {
                         return Err(CreateTaskError::Conflict {
                             existing_task_id: existing.id,
@@ -623,9 +628,6 @@ impl<C> Server<C> {
                         });
                     }
 
-                    // Test-only rendezvous: matches the wait on the `Created` path so both
-                    // concurrent callers leave this function together. No-op in normal operation.
-                    Self::test_initialize_jobs_rendezvous().await;
                     return Ok(TaskCreation::Existing(existing));
                 }
                 Err(e) => {
