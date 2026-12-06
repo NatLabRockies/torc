@@ -770,6 +770,9 @@ fn main() {
             param,
             link,
             max_parallel_jobs,
+            cpus_per_job,
+            memory_per_job,
+            runtime_per_job,
             output_dir,
             dry_run,
             monitor,
@@ -790,6 +793,9 @@ fn main() {
                 params: param.clone(),
                 link: link.clone(),
                 max_parallel_jobs: max_parallel_jobs.or(run_config.max_parallel_jobs),
+                cpus_per_job: *cpus_per_job,
+                memory_per_job: memory_per_job.clone(),
+                runtime_per_job: runtime_per_job.clone(),
                 output_dir: output_dir
                     .clone()
                     .unwrap_or_else(|| run_config.output_dir.clone()),

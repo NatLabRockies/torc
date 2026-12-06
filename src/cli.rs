@@ -319,6 +319,9 @@ EXAMPLES (standalone — no running server required):
     # Commands from a file (one per line)
     torc -s exec -C commands.txt
 
+    # Give each job 4 CPUs and 8 GB; the runner packs jobs to fit the machine
+    torc -s exec -C commands.txt --cpus-per-job 4 --memory-per-job 8g
+
     # Shell-style invocation (everything after '--' is one command)
     torc -s exec -- python train.py --epochs 10
 
@@ -365,6 +368,15 @@ SEE ALSO:
         /// Maximum number of parallel jobs to run concurrently.
         #[arg(short = 'j', long = "max-parallel-jobs")]
         max_parallel_jobs: Option<i64>,
+        /// CPUs each job needs (default 1). The runner packs jobs onto the machine's CPUs.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(i64).range(1..))]
+        cpus_per_job: Option<i64>,
+        /// Memory each job needs, e.g. "512m" or "8g" (default "1m").
+        #[arg(long, value_name = "SIZE")]
+        memory_per_job: Option<String>,
+        /// Runtime each job needs, as an ISO 8601 duration, e.g. "PT2H" (default "PT1M").
+        #[arg(long, value_name = "DURATION")]
+        runtime_per_job: Option<String>,
         /// Output directory for job logs and metrics.
         #[arg(short = 'o', long)]
         output_dir: Option<PathBuf>,

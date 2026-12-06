@@ -60,6 +60,13 @@ Or load the commands from a file (one per line, `#` comments and blank lines ign
 torc -s exec -C commands.txt -j 4
 ```
 
+Instead of a fixed cap, give each job a CPU and memory size and let the runner pack as many as fit
+on the machine:
+
+```console
+torc -s exec -C commands.txt --cpus-per-job 4 --memory-per-job 8g
+```
+
 Stdin also works — pipe a list from another tool:
 
 ```console
@@ -135,6 +142,9 @@ torc -s exec -n hparam-sweep --description "LR sweep over ResNet50" \
 | `--param NAME=VALUE`            | —             | Template parameter (repeatable)                          |
 | `--link product\|zip`           | `product`     | How to combine multiple params                           |
 | `-j, --max-parallel-jobs N`     | unlimited     | Cap concurrent jobs                                      |
+| `--cpus-per-job N`              | `1`           | CPUs each job needs                                      |
+| `--memory-per-job SIZE`         | `1m`          | Memory each job needs, e.g. `8g`                         |
+| `--runtime-per-job DURATION`    | `PT1M`        | Runtime each job needs (ISO 8601)                        |
 | `-n, --name <NAME>`             | `exec_<ts>`   | Workflow name                                            |
 | `--description <TEXT>`          | —             | Workflow description                                     |
 | `--dry-run`                     | off           | Print the expanded workflow spec without running         |

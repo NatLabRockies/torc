@@ -19,7 +19,7 @@ use crate::client::resource_monitor::{
     ComputeNodeMonitorConfig, JobMonitorConfig, MonitorGranularity, ResourceMonitorConfig,
 };
 use crate::client::workflow_spec::{
-    ExecutionConfig, JobSpec, StdioConfig, StdioMode, WorkflowSpec,
+    ExecutionConfig, JobSpec, ResourceRequirementsSpec, StdioConfig, StdioMode, WorkflowSpec,
 };
 use crate::run_jobs_cmd;
 
@@ -32,6 +32,9 @@ pub struct ExecArgs {
     pub params: Vec<String>,
     pub link: String,
     pub max_parallel_jobs: Option<i64>,
+    pub cpus_per_job: Option<i64>,
+    pub memory_per_job: Option<String>,
+    pub runtime_per_job: Option<String>,
     pub output_dir: PathBuf,
     pub dry_run: bool,
     pub monitor: String,
@@ -146,13 +149,19 @@ pub fn run(args: ExecArgs, config: &Configuration, user: &str) {
         args.sample_interval_seconds,
         args.stdio.as_deref(),
     );
-    let spec = match spec {
+    let mut spec = match spec {
         Ok(s) => s,
         Err(e) => {
             eprintln!("torc exec: {}", e);
             std::process::exit(1);
         }
     };
+    set_job_resources(
+        &mut spec,
+        args.cpus_per_job,
+        args.memory_per_job,
+        args.runtime_per_job,
+    );
 
     if args.dry_run {
         print_dry_run(&spec, &args.format);
@@ -237,7 +246,7 @@ fn detect_spec_file_in_trailing(trailing: &[String]) -> Option<String> {
 
 /// Collect commands from `-c` entries plus an optional commands file (or stdin if `-`).
 /// Blank lines and lines starting with `#` in the file are skipped.
-fn gather_commands(
+pub fn gather_commands(
     inline: &[String],
     commands_file: Option<&str>,
     shell_command: Option<&str>,
@@ -277,6 +286,31 @@ fn gather_commands(
     }
 
     Ok(cmds)
+}
+
+/// Give every job one shared resource requirement when any `--*-per-job` flag is set. Unset
+/// values match the server's `default` requirement, which jobs get when no flag is set.
+fn set_job_resources(
+    spec: &mut WorkflowSpec,
+    cpus: Option<i64>,
+    memory: Option<String>,
+    runtime: Option<String>,
+) {
+    if cpus.is_none() && memory.is_none() && runtime.is_none() {
+        return;
+    }
+    let rr = ResourceRequirementsSpec {
+        name: "exec".to_string(),
+        num_cpus: cpus.unwrap_or(1),
+        num_gpus: 0,
+        num_nodes: 1,
+        memory: memory.unwrap_or_else(|| "1m".to_string()),
+        runtime: runtime.unwrap_or_else(|| "PT1M".to_string()),
+    };
+    for job in &mut spec.jobs {
+        job.resource_requirements = Some(rr.name.clone());
+    }
+    spec.resource_requirements = Some(vec![rr]);
 }
 
 fn shell_command_from_trailing(trailing: &[String]) -> Result<Option<String>, String> {
@@ -484,6 +518,26 @@ mod tests {
         std::fs::write(&path, "echo 1\n\n# comment\n  echo 2  \n").unwrap();
         let cmds = gather_commands(&[], Some(path.to_str().unwrap()), None).unwrap();
         assert_eq!(cmds, vec!["echo 1", "echo 2"]);
+    }
+
+    #[test]
+    fn job_resources_only_when_a_flag_is_set() {
+        let jobs = expand_jobs(&["a".into(), "b".into()], &[HashMap::new()]);
+        let mut spec = WorkflowSpec::new("w".into(), "u".into(), None, jobs);
+        set_job_resources(&mut spec, None, None, None);
+        assert!(spec.resource_requirements.is_none());
+
+        set_job_resources(&mut spec, Some(4), Some("8g".into()), None);
+        let rr = &spec.resource_requirements.as_ref().unwrap()[0];
+        assert_eq!(
+            (rr.num_cpus, rr.memory.as_str(), rr.runtime.as_str()),
+            (4, "8g", "PT1M")
+        );
+        assert!(
+            spec.jobs
+                .iter()
+                .all(|j| j.resource_requirements.as_deref() == Some("exec"))
+        );
     }
 
     #[test]
