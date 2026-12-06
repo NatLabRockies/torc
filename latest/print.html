@@ -5598,6 +5598,12 @@ the metrics so you can review them later:</p>
 <p>Or load the commands from a file (one per line, <code>#</code> comments and blank lines ignored):</p>
 <pre><code class="language-console">torc -s exec -C commands.txt -j 4
 </code></pre>
+<p>Instead of a fixed cap, give each job a CPU and memory size and let the runner pack as many as fit
+on the machine:</p>
+<pre><code class="language-console">torc -s exec -C commands.txt --cpus-per-job 4 --memory-per-job 8g
+</code></pre>
+<p>These flags can't be combined with <code>-j</code>, and they override a <code>max_parallel_jobs</code> set in the config
+file. <code>exec</code> refuses to start if one job needs more CPUs or memory than the machine has.</p>
 <p>Stdin also works — pipe a list from another tool:</p>
 <pre><code class="language-console">ls *.fastq | sed 's|^|bash align.sh |' | torc -s exec -C - -j 8
 </code></pre>
@@ -5644,6 +5650,9 @@ torc tui --standalone               # terminal UI
 <tr><td><code>--param NAME=VALUE</code></td><td>—</td><td>Template parameter (repeatable)</td></tr>
 <tr><td><code>--link product|zip</code></td><td><code>product</code></td><td>How to combine multiple params</td></tr>
 <tr><td><code>-j, --max-parallel-jobs N</code></td><td>unlimited</td><td>Cap concurrent jobs</td></tr>
+<tr><td><code>--cpus-per-job N</code></td><td><code>1</code></td><td>CPUs each job needs</td></tr>
+<tr><td><code>--memory-per-job SIZE</code></td><td><code>1m</code></td><td>Memory each job needs, e.g. <code>8g</code></td></tr>
+<tr><td><code>--runtime-per-job DURATION</code></td><td><code>PT1M</code></td><td>Runtime each job needs (ISO 8601)</td></tr>
 <tr><td><code>-n, --name &lt;NAME&gt;</code></td><td><code>exec_&lt;ts&gt;</code></td><td>Workflow name</td></tr>
 <tr><td><code>--description &lt;TEXT&gt;</code></td><td>—</td><td>Workflow description</td></tr>
 <tr><td><code>--dry-run</code></td><td>off</td><td>Print the expanded workflow spec without running</td></tr>
