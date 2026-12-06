@@ -315,6 +315,22 @@ pub async fn get<T: DeserializeOwned>(
     api(st, Method::GET, path, query, None).await
 }
 
+/// Reset a workflow's status and all its jobs, like `torc workflows reset-status`.
+pub async fn reset_workflow(st: &AppState, id: i64) -> Result<(), String> {
+    let path = format!("/workflows/{id}");
+    api::<Value>(st, Method::POST, &format!("{path}/reset_status"), &[], None).await?;
+    let all = [("failed_only", "false".to_string())];
+    api::<Value>(
+        st,
+        Method::POST,
+        &format!("{path}/reset_job_status"),
+        &all,
+        None,
+    )
+    .await?;
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct Page<T> {
     items: Vec<T>,

@@ -385,9 +385,7 @@ pub async fn save_job(
 
     let result: Result<bool, String> = async {
         if reset {
-            kit::host(&st, "/api/cli/reset-status", wid.clone())
-                .await
-                .and_then(kit::cli_result)?;
+            kit::reset_workflow(&st, wf).await?;
         }
         if rr_changed && let Some(r) = rr {
             let mut j = get_job().await?;

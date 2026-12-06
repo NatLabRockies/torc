@@ -721,17 +721,13 @@ fn action_config(a: &Value) -> String {
 }
 
 async fn scheduling_view(st: &Arc<AppState>, id: i64, d: &Dbg) -> Markup {
+    let actions_path = format!("/workflows/{id}/actions");
     let (diag, actions) = tokio::join!(
         kit::op(st, "diagnose", json!({ "workflow_id": id })),
-        kit::op(st, "list-actions", json!({ "workflow_id": id })),
+        kit::get::<Vec<Value>>(st, &actions_path, &[]),
     );
     let error = diag.as_ref().err().or(actions.as_ref().err()).cloned();
-    let actions: Option<Vec<Value>> = actions.ok().map(|a| {
-        a.get("actions")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-    });
+    let actions: Option<Vec<Value>> = actions.ok();
     let warn = |n: i64| (n > 0).then_some(Tone::Warning);
     html! {
         div.section {

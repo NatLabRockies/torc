@@ -1098,10 +1098,8 @@ async fn main() -> Result<()> {
             "/api/cli/check-initialize",
             post(cli_check_initialize_handler),
         )
-        .route("/api/cli/delete", post(cli_delete_handler))
         .route("/api/cli/cancel", post(cli_cancel_handler))
         .route("/api/cli/reinitialize", post(cli_reinitialize_handler))
-        .route("/api/cli/reset-status", post(cli_reset_status_handler))
         .route("/api/cli/reset-jobs", post(cli_reset_jobs_handler))
         .route("/api/cli/execution-plan", post(cli_execution_plan_handler))
         .route("/api/cli/run-stream", get(cli_run_stream_handler))
@@ -1854,19 +1852,6 @@ async fn cli_check_initialize_handler(
     Json(result)
 }
 
-async fn cli_delete_handler(
-    State(state): State<Arc<AppState>>,
-    Json(req): Json<WorkflowIdRequest>,
-) -> impl IntoResponse {
-    let result = run_torc_command(
-        &state.torc_bin,
-        &["delete", "--no-prompts", &req.workflow_id],
-        &state.api_url,
-    )
-    .await;
-    Json(result)
-}
-
 /// Cancel a workflow and its Slurm jobs
 async fn cli_cancel_handler(
     State(state): State<Arc<AppState>>,
@@ -1891,25 +1876,6 @@ async fn cli_reinitialize_handler(
         args.push("--force");
     }
     let result = run_torc_command(&state.torc_bin, &args, &state.api_url).await;
-    Json(result)
-}
-
-/// Reset workflow status using the CLI reset-status command
-async fn cli_reset_status_handler(
-    State(state): State<Arc<AppState>>,
-    Json(req): Json<WorkflowIdRequest>,
-) -> impl IntoResponse {
-    let result = run_torc_command(
-        &state.torc_bin,
-        &[
-            "workflows",
-            "reset-status",
-            "--no-prompts",
-            &req.workflow_id,
-        ],
-        &state.api_url,
-    )
-    .await;
     Json(result)
 }
 
@@ -2442,7 +2408,6 @@ fn build_op(req: &OpRequest) -> Result<OpCommand, String> {
 
     cmd.args = match req.op.as_str() {
         "diagnose" => vec![s("workflows"), s("diagnose"), id()?],
-        "list-actions" => vec![s("workflows"), s("list-actions"), id()?],
         "slurm-usage" => vec![s("slurm"), s("usage"), id()?],
         "check-resources" => {
             let mut a = vec![s("workflows"), s("check-resources"), id()?];
@@ -2470,37 +2435,6 @@ fn build_op(req: &OpRequest) -> Result<OpCommand, String> {
             }
             if flag("no_downsize") {
                 a.push(s("--no-downsize"));
-            }
-            a
-        }
-        "archive" => {
-            let ids: Vec<String> = p
-                .get("workflow_ids")
-                .and_then(|v| v.as_array())
-                .map(|ids| {
-                    ids.iter()
-                        .filter_map(|i| i.as_i64())
-                        .map(|i| i.to_string())
-                        .collect()
-                })
-                .unwrap_or_default();
-            if ids.is_empty() {
-                return Err("workflow_ids is required".to_string());
-            }
-            let mut a = vec![s("workflows"), s("archive"), flag("archived").to_string()];
-            a.extend(ids);
-            a
-        }
-        "update-workflow" => {
-            let mut a = vec![s("workflows"), s("update"), id()?];
-            if let Some(name) = text("name") {
-                a.extend([s("--name"), name]);
-            }
-            // Description and project may be cleared, so take them verbatim.
-            for (key, opt) in [("description", "--description"), ("project", "--project")] {
-                if let Some(v) = p.get(key).and_then(|v| v.as_str()) {
-                    a.extend([s(opt), v.to_string()]);
-                }
             }
             a
         }
@@ -2567,17 +2501,6 @@ fn build_op(req: &OpRequest) -> Result<OpCommand, String> {
                 a.push(s("--offline"));
             }
             a
-        }
-        "list-access-groups" => vec![s("access-groups"), s("list"), s("--limit"), s("1000")],
-        "list-workflow-groups" => vec![s("access-groups"), s("list-workflow-groups"), id()?],
-        "add-workflow-group" | "remove-workflow-group" => {
-            let group = int("group_id").ok_or_else(|| "group_id is required".to_string())?;
-            let verb = if req.op == "add-workflow-group" {
-                "add-workflow"
-            } else {
-                "remove-workflow"
-            };
-            vec![s("access-groups"), s(verb), id()?, group.to_string()]
         }
         other => return Err(format!("Unknown operation '{}'", other)),
     };
@@ -5598,10 +5521,10 @@ mod tests {
     fn ops_map_only_known_params_to_cli_args() {
         assert_eq!(
             op_args(serde_json::json!({
-                "op": "archive", "workflow_ids": [3, 4], "archived": true, "extra": "--evil"
+                "op": "check-resources", "workflow_id": 3, "all": true, "extra": "--evil"
             }))
             .unwrap(),
-            ["workflows", "archive", "true", "3", "4"]
+            ["workflows", "check-resources", "3", "--all"]
         );
         assert_eq!(
             op_args(serde_json::json!({

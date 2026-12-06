@@ -10,6 +10,7 @@ use std::sync::Arc;
 use axum::{
     Router,
     extract::{Path, Query, State},
+    http::Method,
     response::Response,
     routing::{get, post},
 };
@@ -965,11 +966,14 @@ async fn edit_save(
     if f.name.trim().is_empty() {
         return Ui::new();
     }
-    let r = kit::op(
-        &st,
-        "update-workflow",
-        json!({ "workflow_id": id, "name": f.name, "description": f.desc, "project": f.project }),
-    )
+    let path = format!("/workflows/{id}");
+    let r = async {
+        let mut wf: Value = kit::get(&st, &path, &[]).await?;
+        wf["name"] = json!(f.name.trim());
+        wf["description"] = json!(f.desc);
+        wf["project"] = json!(f.project);
+        kit::api::<Value>(&st, Method::PUT, &path, &[], Some(&wf)).await
+    }
     .await;
     match r {
         Ok(_) => Ui::new()
@@ -985,8 +989,13 @@ async fn groups(st: &Arc<AppState>, id: i64) -> Markup {
     let items = |r: Result<Value, String>| -> Result<Vec<Value>, String> {
         r.map(|v| list(&v, "items").to_vec())
     };
-    let all = items(kit::op(st, "list-access-groups", json!({})).await);
-    let mine = items(kit::op(st, "list-workflow-groups", json!({ "workflow_id": id })).await);
+    let limit = [("limit", "10000".to_string())];
+    let mine_path = format!("/workflows/{id}/access_groups");
+    let (all, mine) = tokio::join!(
+        kit::get(st, "/access_groups", &limit),
+        kit::get(st, &mine_path, &limit),
+    );
+    let (all, mine) = (items(all), items(mine));
     html! {
         section #dlg-groups.dlg-groups.dlg {
             h4 { "Shared with access groups" }
@@ -1039,12 +1048,13 @@ async fn change_group(
     let Some(group) = q.group.or(s.dlg.group) else {
         return Ui::new();
     };
-    let r = kit::op(
-        &st,
-        &format!("{verb}-workflow-group"),
-        json!({ "workflow_id": id, "group_id": group }),
-    )
-    .await;
+    let method = if verb == "add" {
+        Method::POST
+    } else {
+        Method::DELETE
+    };
+    let path = format!("/workflows/{id}/access_groups/{group}");
+    let r = kit::api::<Value>(&st, method, &path, &[], None).await;
     let ui = match r {
         Ok(_) => Ui::new().signals(json!({ "dlg": { "group": "" } })),
         Err(e) => Ui::new().err(format!("Could not {verb} group: {e}")),
