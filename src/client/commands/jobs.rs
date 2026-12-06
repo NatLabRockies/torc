@@ -1,7 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
 
 use crate::client::apis;
 use crate::client::apis::configuration::Configuration;
@@ -1496,18 +1494,7 @@ pub fn create_jobs_from_file(
     runtime_per_job: &str,
     _format: &str,
 ) -> Result<usize, Box<dyn std::error::Error>> {
-    // Read the file
-    let file_path = Path::new(file_path);
-    if !file_path.exists() {
-        return Err(format!("File does not exist: {}", file_path.display()).into());
-    }
-
-    let file_content = fs::read_to_string(file_path)?;
-    let commands: Vec<&str> = file_content
-        .lines()
-        .map(|line| line.trim())
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .collect();
+    let commands = crate::exec_cmd::gather_commands(&[], Some(file_path), None)?;
 
     if commands.is_empty() {
         return Err("No valid commands found in file".into());

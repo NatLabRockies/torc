@@ -9,6 +9,7 @@ use std::sync::Arc;
 use axum::{
     Router,
     extract::{Path, Query, State},
+    http::Method,
     routing::{get, post},
 };
 use maud::{Markup, html};
@@ -365,9 +366,7 @@ async fn submit(State(st): State<Arc<AppState>>, Path(id): Path<i64>) -> Ui {
 }
 
 async fn reset(State(st): State<Arc<AppState>>, Path(id): Path<i64>) -> Ui {
-    let r = kit::host(&st, "/api/cli/reset-status", wid(id))
-        .await
-        .and_then(kit::cli_result);
+    let r = kit::reset_workflow(&st, id).await.map(|_| String::new());
     done(r, "Reset", format!("Workflow {id} status reset"))
 }
 
@@ -415,13 +414,14 @@ async fn archive(st: &Arc<AppState>, ids: &[i64], archived: bool) -> Ui {
         format!("{} workflows", ids.len())
     };
     let verb = if archived { "archived" } else { "unarchived" };
-    match kit::op(
-        st,
-        "archive",
-        json!({ "workflow_ids": ids, "archived": archived }),
-    )
-    .await
-    {
+    let body = json!({ "is_archived": archived });
+    let results = futures::future::join_all(ids.iter().map(|id| {
+        let path = format!("/workflows/{id}/archive");
+        let body = &body;
+        async move { kit::api::<Value>(st, Method::POST, &path, &[], Some(body)).await }
+    }))
+    .await;
+    match results.into_iter().collect::<Result<Vec<_>, _>>() {
         Ok(_) => Ui::new().ok(format!("{noun} {verb}")).refresh(),
         Err(e) => Ui::new().err(format!(
             "{} failed: {e}",
@@ -471,9 +471,7 @@ async fn delete(st: &Arc<AppState>, ids: &[i64], selected_wf: Option<i64>) -> Ui
     let results = futures::future::join_all(ids.iter().map(|id| async move {
         (
             *id,
-            kit::host(st, "/api/cli/delete", wid(*id))
-                .await
-                .and_then(kit::cli_result),
+            kit::api::<Value>(st, Method::DELETE, &format!("/workflows/{id}"), &[], None).await,
         )
     }))
     .await;

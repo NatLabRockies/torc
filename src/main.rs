@@ -770,6 +770,9 @@ fn main() {
             param,
             link,
             max_parallel_jobs,
+            cpus_per_job,
+            memory_per_job,
+            runtime_per_job,
             output_dir,
             dry_run,
             monitor,
@@ -789,7 +792,18 @@ fn main() {
                 commands_file: commands_file.clone(),
                 params: param.clone(),
                 link: link.clone(),
-                max_parallel_jobs: max_parallel_jobs.or(run_config.max_parallel_jobs),
+                // A job cap makes the runner count jobs instead of packing them by resources.
+                max_parallel_jobs: if cpus_per_job.is_some()
+                    || memory_per_job.is_some()
+                    || runtime_per_job.is_some()
+                {
+                    None
+                } else {
+                    max_parallel_jobs.or(run_config.max_parallel_jobs)
+                },
+                cpus_per_job: *cpus_per_job,
+                memory_per_job: memory_per_job.clone(),
+                runtime_per_job: runtime_per_job.clone(),
                 output_dir: output_dir
                     .clone()
                     .unwrap_or_else(|| run_config.output_dir.clone()),

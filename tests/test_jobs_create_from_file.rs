@@ -434,7 +434,7 @@ fn test_create_jobs_from_file_nonexistent_file(start_server: &ServerProcess) {
         result
             .unwrap_err()
             .to_string()
-            .contains("File does not exist")
+            .contains("error reading commands file")
     );
 }
 
