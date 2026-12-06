@@ -168,6 +168,14 @@ pub fn run(args: ExecArgs, config: &Configuration, user: &str) {
         return;
     }
 
+    // A job bigger than this machine is never claimed, and the run would end looking successful.
+    if let Some(rr) = spec.resource_requirements.as_ref().and_then(|r| r.first())
+        && let Err(e) = check_fits_machine(rr)
+    {
+        eprintln!("torc exec: {}", e);
+        std::process::exit(1);
+    }
+
     let workflow_id = match WorkflowSpec::create_from_validated_spec(config, spec, user, false) {
         Ok(id) => id,
         Err(e) => {
@@ -311,6 +319,40 @@ fn set_job_resources(
         job.resource_requirements = Some(rr.name.clone());
     }
     spec.resource_requirements = Some(vec![rr]);
+}
+
+/// Error if one job needs more CPUs or memory than this machine has.
+fn check_fits_machine(rr: &ResourceRequirementsSpec) -> Result<(), String> {
+    use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
+    let memory = crate::memory_utils::memory_string_to_bytes(&rr.memory)
+        .map_err(|e| format!("invalid --memory-per-job '{}': {}", rr.memory, e))?;
+    let system = System::new_with_specifics(
+        RefreshKind::nothing()
+            .with_cpu(CpuRefreshKind::nothing())
+            .with_memory(MemoryRefreshKind::nothing().with_ram()),
+    );
+    fits(
+        rr.num_cpus,
+        memory,
+        system.cpus().len() as i64,
+        system.total_memory(),
+    )
+}
+
+fn fits(cpus: i64, memory: i64, machine_cpus: i64, machine_memory: u64) -> Result<(), String> {
+    if cpus > machine_cpus {
+        return Err(format!(
+            "--cpus-per-job {} exceeds this machine's {} CPUs; no job could start",
+            cpus, machine_cpus
+        ));
+    }
+    if memory as u64 > machine_memory {
+        return Err(format!(
+            "--memory-per-job exceeds this machine's {:.1} GiB of memory; no job could start",
+            machine_memory as f64 / (1024.0 * 1024.0 * 1024.0)
+        ));
+    }
+    Ok(())
 }
 
 fn shell_command_from_trailing(trailing: &[String]) -> Result<Option<String>, String> {
@@ -538,6 +580,14 @@ mod tests {
                 .iter()
                 .all(|j| j.resource_requirements.as_deref() == Some("exec"))
         );
+    }
+
+    #[test]
+    fn job_must_fit_the_machine() {
+        let gib = 1024 * 1024 * 1024;
+        assert!(fits(4, 8 * gib, 4, 8 * gib as u64).is_ok());
+        assert!(fits(8, gib, 4, 8 * gib as u64).is_err());
+        assert!(fits(1, 16 * gib, 4, 8 * gib as u64).is_err());
     }
 
     #[test]

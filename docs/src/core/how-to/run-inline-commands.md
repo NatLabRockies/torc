@@ -67,6 +67,9 @@ on the machine:
 torc -s exec -C commands.txt --cpus-per-job 4 --memory-per-job 8g
 ```
 
+These flags can't be combined with `-j`, and they override a `max_parallel_jobs` set in the config
+file. `exec` refuses to start if one job needs more CPUs or memory than the machine has.
+
 Stdin also works — pipe a list from another tool:
 
 ```console
