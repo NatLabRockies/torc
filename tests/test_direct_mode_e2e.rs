@@ -2008,3 +2008,581 @@ execution_config:
 //         .find(|j| j.name == "job_slow").unwrap();
 //     assert_eq!(slow_job.status, Some(JobStatus::Terminated));
 // }
+
+// =============================================================================
+// Process tree termination
+// =============================================================================
+
+/// Kills the processes of a test job when the test ends, so a failed test leaves none behind.
+#[cfg(unix)]
+struct ProcessGuard(Vec<i32>);
+
+#[cfg(unix)]
+impl Drop for ProcessGuard {
+    fn drop(&mut self) {
+        for pid in &self.0 {
+            unsafe { libc::kill(*pid, libc::SIGKILL) };
+        }
+    }
+}
+
+/// A job that starts a child and a grandchild and writes the three PIDs to `<name>.shell.pid`,
+/// `<name>.child.pid` and `<name>.grandchild.pid` in `dir`. With `ignore_sigterm`, none of
+/// the three exits on SIGTERM. `prelude` runs in the job's shell before the child starts.
+#[cfg(unix)]
+fn process_tree_job_yaml(
+    name: &str,
+    dir: &std::path::Path,
+    ignore_sigterm: bool,
+    prelude: &str,
+) -> String {
+    let trap = if ignore_sigterm { "trap '' TERM" } else { ":" };
+    format!(
+        r#"  - name: {name}
+    command: |
+      {trap}
+      echo $$ > {dir}/{name}.shell.pid
+      {prelude}
+      bash -c 'sleep 300 & echo $! > {dir}/{name}.grandchild.pid; wait' &
+      echo $! > {dir}/{name}.child.pid
+      wait
+"#,
+        dir = dir.display()
+    )
+}
+
+/// Wait up to 30 seconds for the job `name` to write its three PIDs.
+#[cfg(unix)]
+fn read_process_tree_pids(dir: &std::path::Path, name: &str) -> ProcessGuard {
+    let pids = ["shell", "child", "grandchild"]
+        .iter()
+        .map(|kind| {
+            let path = dir.join(format!("{name}.{kind}.pid"));
+            for _ in 0..600 {
+                if let Some(pid) = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|pid| pid.trim().parse().ok())
+                {
+                    return pid;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            panic!("job did not write a PID to {}", path.display());
+        })
+        .collect();
+    ProcessGuard(pids)
+}
+
+/// True if the process exists. An unreaped zombie counts.
+#[cfg(unix)]
+fn process_exists(pid: i32) -> bool {
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// Wait up to 10 seconds for every process to be gone. A process is a zombie until its new
+/// parent reaps it, so it can outlive its job for a moment.
+#[cfg(unix)]
+fn assert_all_gone(pids: &ProcessGuard) {
+    for _ in 0..200 {
+        if !pids.0.iter().any(|pid| process_exists(*pid)) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("processes of the job are still running: {:?}", pids.0);
+}
+
+/// Start `torc run` on the workflow without waiting for it. Its log goes to `runner.log`.
+#[cfg(unix)]
+fn spawn_runner(
+    server: &ServerProcess,
+    workflow_id: i64,
+    work_dir: &std::path::Path,
+    extra_args: &[&str],
+) -> std::process::Child {
+    runner_command(server, workflow_id, work_dir, extra_args)
+        .spawn()
+        .expect("Failed to spawn torc run")
+}
+
+/// The `torc run` command of [`spawn_runner`].
+#[cfg(unix)]
+fn runner_command(
+    server: &ServerProcess,
+    workflow_id: i64,
+    work_dir: &std::path::Path,
+    extra_args: &[&str],
+) -> std::process::Command {
+    let log = fs::File::create(work_dir.join("runner.log")).expect("Failed to create runner.log");
+    let mut command = std::process::Command::new(common::torc_binary_path());
+    command
+        .args(["--url", &server.config.base_path, "run"])
+        .arg(workflow_id.to_string())
+        .args(["--output-dir", work_dir.to_str().unwrap()])
+        .args(["--poll-interval", "0.5"])
+        .args(["--num-cpus", "4", "--memory-gb", "2.0"])
+        .args(extra_args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(log);
+    command
+}
+
+/// Wait for the runner to exit. Kills it and panics after `timeout_secs`.
+#[cfg(unix)]
+fn wait_for_runner(
+    runner: &mut std::process::Child,
+    timeout_secs: u64,
+) -> std::process::ExitStatus {
+    for _ in 0..timeout_secs * 20 {
+        if let Some(status) = runner.try_wait().expect("try_wait failed") {
+            return status;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = runner.kill();
+    let _ = runner.wait();
+    panic!("the runner did not exit within {timeout_secs}s");
+}
+
+#[cfg(unix)]
+fn get_job_status(server: &ServerProcess, workflow_id: i64, job_name: &str) -> JobStatus {
+    let jobs = apis::jobs_api::list_jobs(
+        &server.config,
+        workflow_id,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None, // origin_is_set
+        Some(job_name),
+        None, // command
+        None, // labels
+        None, // ids
+        None, // statuses
+        None, // resource_requirements_id
+    )
+    .expect("Failed to list jobs");
+    jobs.items
+        .into_iter()
+        .find(|j| j.name == job_name)
+        .expect("Job not found")
+        .status
+        .expect("Job has no status")
+}
+
+/// A signal to the runner terminates the process trees of its jobs and records them as
+/// terminated. SIGINT (Ctrl-C) and SIGHUP (closed terminal) must be handled like SIGTERM:
+/// jobs run in process groups of their own and do not get these signals from the terminal.
+#[rstest]
+#[cfg(unix)]
+#[case::sigterm(libc::SIGTERM)]
+#[case::sigint(libc::SIGINT)]
+#[case::sighup(libc::SIGHUP)]
+fn test_direct_mode_runner_signal_terminates_process_tree(
+    start_server: &ServerProcess,
+    #[case] signal: i32,
+) {
+    let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
+    let work_dir = temp_dir.path();
+    let yaml = format!(
+        "name: direct_mode_runner_signal_{signal}\njobs:\n{}\nexecution_config:\n  mode: direct\n  sigterm_lead_seconds: 20\n",
+        process_tree_job_yaml("tree_job", work_dir, false, ":")
+    );
+    let workflow_id =
+        create_workflow_from_yaml(start_server, &yaml).expect("Failed to create workflow");
+
+    let mut runner = spawn_runner(start_server, workflow_id, work_dir, &[]);
+    let pids = read_process_tree_pids(work_dir, "tree_job");
+
+    unsafe { libc::kill(runner.id() as i32, signal) };
+    // The job exits on SIGTERM, so the runner does not wait for sigterm_lead_seconds.
+    let status = wait_for_runner(&mut runner, 15);
+
+    // After the cleanup the runner ends by SIGINT or SIGHUP, as it would without a handler:
+    // a script that runs `torc run` stops at Ctrl-C only then. On SIGTERM it exits normally.
+    use std::os::unix::process::ExitStatusExt;
+    if signal == libc::SIGTERM {
+        assert_eq!(status.code(), Some(0));
+    } else {
+        assert_eq!(status.signal(), Some(signal));
+    }
+    assert_all_gone(&pids);
+    assert_eq!(
+        get_job_status(start_server, workflow_id, "tree_job"),
+        JobStatus::Terminated
+    );
+    // The job exited on the signal, so it keeps its own exit code (128 + SIGTERM).
+    assert_eq!(
+        get_job_return_code(start_server, workflow_id, "tree_job"),
+        Some(143)
+    );
+}
+
+/// A job that ignores the termination signal is sent SIGKILL after `sigterm_lead_seconds`,
+/// and a second signal to the runner ends that grace period at once.
+#[rstest]
+#[cfg(unix)]
+#[case::grace_period_expires(3, false)]
+#[case::second_signal(300, true)]
+fn test_direct_mode_runner_kills_process_tree_that_ignores_sigterm(
+    start_server: &ServerProcess,
+    #[case] sigterm_lead_seconds: i64,
+    #[case] signal_twice: bool,
+) {
+    let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
+    let work_dir = temp_dir.path();
+    let yaml = format!(
+        "name: direct_mode_ignores_sigterm_{sigterm_lead_seconds}\njobs:\n{}\nexecution_config:\n  mode: direct\n  sigterm_lead_seconds: {sigterm_lead_seconds}\n",
+        process_tree_job_yaml("stubborn_job", work_dir, true, ":")
+    );
+    let workflow_id =
+        create_workflow_from_yaml(start_server, &yaml).expect("Failed to create workflow");
+
+    let mut runner = spawn_runner(start_server, workflow_id, work_dir, &[]);
+    let pids = read_process_tree_pids(work_dir, "stubborn_job");
+
+    unsafe { libc::kill(runner.id() as i32, libc::SIGTERM) };
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(
+        pids.0.iter().all(|pid| process_exists(*pid)),
+        "the job should ignore SIGTERM"
+    );
+    if signal_twice {
+        unsafe { libc::kill(runner.id() as i32, libc::SIGTERM) };
+    }
+    wait_for_runner(&mut runner, 15);
+
+    assert_all_gone(&pids);
+    assert_eq!(
+        get_job_status(start_server, workflow_id, "stubborn_job"),
+        JobStatus::Terminated
+    );
+    // Force-killed jobs get the timeout exit code.
+    assert_eq!(
+        get_job_return_code(start_server, workflow_id, "stubborn_job"),
+        Some(152)
+    );
+}
+
+/// Canceling the workflow terminates the process trees of its running jobs.
+#[rstest]
+#[cfg(unix)]
+fn test_direct_mode_cancel_terminates_process_tree(start_server: &ServerProcess) {
+    let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
+    let work_dir = temp_dir.path();
+    let yaml = format!(
+        "name: direct_mode_cancel_process_tree\njobs:\n{}\nexecution_config:\n  mode: direct\n  sigterm_lead_seconds: 20\n",
+        process_tree_job_yaml("tree_job", work_dir, false, ":")
+    );
+    let workflow_id =
+        create_workflow_from_yaml(start_server, &yaml).expect("Failed to create workflow");
+
+    let mut runner = spawn_runner(start_server, workflow_id, work_dir, &[]);
+    let pids = read_process_tree_pids(work_dir, "tree_job");
+
+    apis::workflows_api::cancel_workflow(&start_server.config, workflow_id)
+        .expect("Failed to cancel workflow");
+    wait_for_runner(&mut runner, 15);
+
+    assert_all_gone(&pids);
+    assert_eq!(
+        get_job_status(start_server, workflow_id, "tree_job"),
+        JobStatus::Canceled
+    );
+}
+
+/// At the runner's end time the process tree of a running job is terminated.
+#[rstest]
+#[cfg(unix)]
+fn test_direct_mode_timeout_terminates_process_tree(start_server: &ServerProcess) {
+    let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
+    let work_dir = temp_dir.path();
+    let yaml = format!(
+        "name: direct_mode_timeout_process_tree\njobs:\n{}\nexecution_config:\n  mode: direct\n  sigterm_lead_seconds: 1\n  sigkill_headroom_seconds: 1\n",
+        process_tree_job_yaml("stubborn_job", work_dir, true, ":")
+    );
+    let workflow_id =
+        create_workflow_from_yaml(start_server, &yaml).expect("Failed to create workflow");
+
+    let end_time = (Utc::now() + Duration::seconds(10))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    let mut runner = spawn_runner(
+        start_server,
+        workflow_id,
+        work_dir,
+        &["--end-time", &end_time],
+    );
+    let pids = read_process_tree_pids(work_dir, "stubborn_job");
+
+    wait_for_runner(&mut runner, 20);
+
+    assert_all_gone(&pids);
+    assert_eq!(
+        get_job_status(start_server, workflow_id, "stubborn_job"),
+        JobStatus::Terminated
+    );
+    assert_eq!(
+        get_job_return_code(start_server, workflow_id, "stubborn_job"),
+        Some(152)
+    );
+}
+
+/// A job over its memory limit has its whole process tree killed, and a job running beside
+/// it is not affected.
+#[rstest]
+#[cfg(unix)]
+fn test_direct_mode_oom_kills_process_tree_and_spares_other_job(start_server: &ServerProcess) {
+    let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
+    let work_dir = temp_dir.path();
+    // The memory is allocated in the job's shell, beside the child and the grandchild.
+    let allocate = "python3 -c \"x = bytearray(100*1024*1024); import time; time.sleep(300)\" &";
+    let yaml = format!(
+        r#"name: direct_mode_oom_process_tree
+
+resource_monitor:
+  enabled: true
+  granularity: time_series
+  sample_interval_seconds: 1
+
+resource_requirements:
+  - name: oom_resources
+    num_cpus: 1
+    memory: 50m
+    runtime: PT5M
+  - name: normal_resources
+    num_cpus: 1
+    memory: 512m
+    runtime: PT5M
+
+jobs:
+{}    resource_requirements: oom_resources
+{}    resource_requirements: normal_resources
+
+execution_config:
+  mode: direct
+  limit_resources: true
+  sigterm_lead_seconds: 20
+"#,
+        process_tree_job_yaml("oom_job", work_dir, true, allocate),
+        process_tree_job_yaml("other_job", work_dir, false, ":"),
+    );
+    let workflow_id =
+        create_workflow_from_yaml(start_server, &yaml).expect("Failed to create workflow");
+
+    let mut runner = spawn_runner(start_server, workflow_id, work_dir, &[]);
+    let oom_pids = read_process_tree_pids(work_dir, "oom_job");
+    let other_pids = read_process_tree_pids(work_dir, "other_job");
+
+    // The job ignores SIGTERM, so only the SIGKILL without grace period ends it.
+    for _ in 0..600 {
+        if get_job_status(start_server, workflow_id, "oom_job") != JobStatus::Running {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(
+        get_job_status(start_server, workflow_id, "oom_job"),
+        JobStatus::Failed
+    );
+    assert_eq!(
+        get_job_return_code(start_server, workflow_id, "oom_job"),
+        Some(137)
+    );
+    // The job is reported only after its process tree is gone.
+    assert!(
+        !oom_pids.0.iter().any(|pid| process_exists(*pid)),
+        "the job was reported while its processes were still running: {:?}",
+        oom_pids.0
+    );
+
+    assert_eq!(
+        get_job_status(start_server, workflow_id, "other_job"),
+        JobStatus::Running
+    );
+    assert!(
+        other_pids.0.iter().all(|pid| process_exists(*pid)),
+        "the other job was killed as well"
+    );
+
+    unsafe { libc::kill(runner.id() as i32, libc::SIGTERM) };
+    wait_for_runner(&mut runner, 15);
+    assert_all_gone(&other_pids);
+}
+
+/// A termination signal ends the runner promptly while the server is unreachable: it stops
+/// its jobs and does not wait out the retry window for the server.
+#[rstest]
+#[cfg(unix)]
+fn test_direct_mode_runner_signal_with_unreachable_server() {
+    let mut server = common::start_server_with_env(&[]);
+    let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
+    let work_dir = temp_dir.path();
+    let yaml = format!(
+        "name: direct_mode_signal_server_down\njobs:\n{}\nexecution_config:\n  mode: direct\n  sigterm_lead_seconds: 20\n",
+        process_tree_job_yaml("tree_job", work_dir, false, ":")
+    );
+    let workflow_id = create_workflow_from_yaml(&server, &yaml).expect("Failed to create workflow");
+
+    let mut runner = spawn_runner(&server, workflow_id, work_dir, &[]);
+    let pids = read_process_tree_pids(work_dir, "tree_job");
+    server.child.kill().expect("Failed to kill the server");
+    server.child.wait().expect("Failed to wait for the server");
+
+    unsafe { libc::kill(runner.id() as i32, libc::SIGINT) };
+    let status = wait_for_runner(&mut runner, 20);
+
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(status.signal(), Some(libc::SIGINT));
+    assert_all_gone(&pids);
+}
+
+/// A runner that is started with SIGINT ignored, as a shell script starts a background
+/// command, leaves it ignored.
+#[rstest]
+#[cfg(unix)]
+fn test_direct_mode_runner_leaves_ignored_sigint_ignored(start_server: &ServerProcess) {
+    use std::os::unix::process::CommandExt;
+
+    let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
+    let work_dir = temp_dir.path();
+    let yaml = format!(
+        "name: direct_mode_ignored_sigint\njobs:\n{}\nexecution_config:\n  mode: direct\n  sigterm_lead_seconds: 20\n",
+        process_tree_job_yaml("tree_job", work_dir, false, ":")
+    );
+    let workflow_id =
+        create_workflow_from_yaml(start_server, &yaml).expect("Failed to create workflow");
+
+    let mut command = runner_command(start_server, workflow_id, work_dir, &[]);
+    // An ignored signal stays ignored across exec.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let mut runner = command.spawn().expect("Failed to spawn torc run");
+    let pids = read_process_tree_pids(work_dir, "tree_job");
+
+    unsafe { libc::kill(runner.id() as i32, libc::SIGINT) };
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(
+        runner.try_wait().expect("try_wait failed").is_none(),
+        "the runner should ignore SIGINT"
+    );
+    assert!(pids.0.iter().all(|pid| process_exists(*pid)));
+
+    unsafe { libc::kill(runner.id() as i32, libc::SIGTERM) };
+    wait_for_runner(&mut runner, 15);
+    assert_all_gone(&pids);
+}
+
+/// A job that exits with code 0 on the termination signal is checked for its output files
+/// like any other job: without them it is failed, not completed.
+#[rstest]
+#[cfg(unix)]
+fn test_direct_mode_stopped_job_without_output_file_fails(start_server: &ServerProcess) {
+    let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
+    let work_dir = temp_dir.path();
+    let ready = work_dir.join("ready");
+    let yaml = format!(
+        r#"name: direct_mode_stopped_job_output
+files:
+  - name: out
+    path: {dir}/out.txt
+jobs:
+  - name: exits_cleanly
+    command: "trap 'exit 0' TERM; touch {dir}/ready; while true; do sleep 0.2; done"
+    output_files:
+      - out
+execution_config:
+  mode: direct
+  sigterm_lead_seconds: 20
+"#,
+        dir = work_dir.display()
+    );
+    let workflow_id =
+        create_workflow_from_yaml(start_server, &yaml).expect("Failed to create workflow");
+
+    let mut runner = spawn_runner(start_server, workflow_id, work_dir, &[]);
+    for _ in 0..600 {
+        if ready.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(ready.exists(), "the job did not start");
+
+    unsafe { libc::kill(runner.id() as i32, libc::SIGTERM) };
+    wait_for_runner(&mut runner, 15);
+
+    assert_eq!(
+        get_job_status(start_server, workflow_id, "exits_cleanly"),
+        JobStatus::Failed
+    );
+    assert_eq!(
+        get_job_return_code(start_server, workflow_id, "exits_cleanly"),
+        Some(1)
+    );
+}
+
+/// A job that uses the terminal does not hang when `torc run` is started from one. The job
+/// has a session of its own without a controlling terminal, so opening `/dev/tty` fails. In
+/// a background process group of the runner's terminal the kernel would stop it instead.
+#[rstest]
+#[cfg(unix)]
+fn test_direct_mode_job_using_terminal_does_not_hang(start_server: &ServerProcess) {
+    use std::os::fd::FromRawFd;
+    use std::os::unix::process::CommandExt;
+
+    let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
+    let work_dir = temp_dir.path();
+    let yaml = format!(
+        "name: direct_mode_terminal\njobs:\n  - name: tty_job\n    command: \"stty sane < /dev/tty; echo $? > {}/tty.out\"\n",
+        work_dir.display()
+    );
+    let workflow_id =
+        create_workflow_from_yaml(start_server, &yaml).expect("Failed to create workflow");
+
+    // Give the runner a pseudo-terminal as its controlling terminal.
+    let (mut master, mut slave) = (0, 0);
+    let opened = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(opened, 0, "openpty failed");
+    let _master = unsafe { fs::File::from_raw_fd(master) };
+    let mut command = runner_command(start_server, workflow_id, work_dir, &[]);
+    command.stdin(unsafe { fs::File::from_raw_fd(slave) });
+    unsafe {
+        command.pre_exec(|| {
+            // The type of the request differs between platforms.
+            #[allow(clippy::unnecessary_cast)]
+            if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut runner = command.spawn().expect("Failed to spawn torc run");
+
+    wait_for_runner(&mut runner, 30);
+
+    assert_eq!(
+        get_job_status(start_server, workflow_id, "tty_job"),
+        JobStatus::Completed
+    );
+    let stty_code = fs::read_to_string(work_dir.join("tty.out")).expect("the job did not finish");
+    assert_ne!(stty_code.trim(), "0", "the job should have no terminal");
+}

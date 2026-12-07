@@ -3,6 +3,8 @@
 Internal design documentation for developers.
 
 - [Client Architecture](./client.md) - Torc client design
+- [Process Tree Termination](./process-tree-termination.md) - How the job runner stops a job and
+  everything it started
 - [HTTP API Design](./http-api.md) - REST API conventions and design principles
 - [Workflow Actions](./workflow-actions.md) - Workflow action system
 - [Web Dashboard Design](./dashboard.md) - torc-dash server: CLI delegation, AI chat, security model

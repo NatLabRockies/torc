@@ -446,6 +446,81 @@ fn standalone_in_memory_periodic_snapshot_lands_before_exit() {
     );
 }
 
+/// Ctrl-C signals the foreground process group. `torc -s run` must stop its job, record it on
+/// the standalone server and exit, so the server must not shut down on that signal.
+#[cfg(unix)]
+#[test]
+fn standalone_run_records_jobs_on_ctrl_c() {
+    use std::os::unix::process::CommandExt;
+
+    ensure_test_binaries_built();
+
+    let work = TempDir::new().expect("tempdir");
+    let db = work.path().join("torc.db");
+    let pid_file = work.path().join("job.pid");
+    let spec = work.path().join("spec.yaml");
+    std::fs::write(
+        &spec,
+        format!(
+            "name: ctrl_c\njobs:\n  - name: long_job\n    command: \"echo $$ > {} && sleep 300\"\n",
+            pid_file.display()
+        ),
+    )
+    .expect("write spec");
+
+    // A process group of its own stands in for the foreground group of a terminal.
+    let mut torc = Command::new(torc_binary_path())
+        .current_dir(work.path())
+        .arg("-s")
+        .args([
+            "--torc-server-bin",
+            torc_server_binary_path().to_str().unwrap(),
+        ])
+        .args(["--db", db.to_str().unwrap()])
+        .args(["run", spec.to_str().unwrap()])
+        .env_remove("TORC_API_URL")
+        .env("RUST_LOG", "warn")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("failed to spawn torc");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !pid_file.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the job did not start"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // Signal the group, as the terminal does on Ctrl-C.
+    unsafe { libc::kill(-(torc.id() as i32), libc::SIGINT) };
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        if torc.try_wait().expect("try_wait failed").is_some() {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            unsafe { libc::kill(-(torc.id() as i32), libc::SIGKILL) };
+            let _ = torc.wait();
+            panic!("torc -s run did not exit after Ctrl-C");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let out = run_torc_standalone_ok(work.path(), &db, &["-f", "json", "jobs", "list", "1"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("\"terminated\""),
+        "the job should be recorded as terminated; got:\n{}",
+        stdout
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn standalone_in_memory_rejected_for_read_only_command() {
